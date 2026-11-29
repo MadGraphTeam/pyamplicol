@@ -1833,6 +1833,20 @@ VANISHING = {
     # g g > t t~ under CMS (Gamma_t = 0): as TT01 (tmp/ms-validate/cm4).
     "CM04": [{"sector": "QCD^4 QED^2", "coefficient": "double_pole"}],
 }
+# Cell-scoped relaxations (``mqcd.RelaxedCell``): a rule's bound on the
+# named cells of a row only; every other cell keeps the rule.
+RELAXED_CELLS = {
+    "TT06": [
+        {
+            "rule": "2",
+            "sector": "QCD^2 QED^6",
+            "coefficient": "finite",
+            "points": [0, 3],
+            "bound": 1e-8,
+            "reason": "binary64 1.41e-9 (point 0) and 1.32e-9 (point 3) off double-double against E = 6.87e-11 and 6.4e-11: an estimate within a couple of digits of the true error is not a finding (the owner's ruling of 2026-11-27)",
+        }
+    ],
+}
 # Rule 1's tolerance per row (nominal 1e-12; 1e-10 from 2->4 up where the
 # providers' precision needs it, the user's ruling of 2026-10-29 ~01:12; and
 # below ~1e-5 relative no finding, ~10:20), with the evidence of c1:
@@ -1905,7 +1919,13 @@ RELAXED = {
     # tmp/ms-validate fs, r6, r5).
     "SC05": {"4dd": 1e-12},
     "TT05": {"4dd": 1e-14},
-    "TT06": {"4dd": 1e-13},
+    # g b > t t~ b, rule 3: the binary64 finite parts of QCD^2 QED^6 at points
+    # 0 and 3 (the only cells beyond 10 E: 3.66e-16 against 1.78e-16) are
+    # 1.41e-9 and 1.32e-9 off double-double against estimates of 6.87e-11
+    # and 6.4e-11 (about 20 times); an estimate within two digits of the true
+    # error is not a finding (the owner's ruling of 2026-11-27): bracketed at
+    # 100 E. Rule 2 on those two cells alone: RELAXED_CELLS.
+    "TT06": {"4dd": 1e-13, "3": 100},
     "TT03": {"2": 1e-8, "4": 1e-8},
     # h h > h h: the vanishing QED^6 single pole in binary64 is the rounding
     # residue of the cancelling UV poles, -3.3e-15 = 1e-11 F_s at points 0
@@ -2225,6 +2245,8 @@ for r in R:
         entry["reference_tolerance"] = mqcd.REFERENCE_TOLERANCE_HIGH
     if r["id"] in RELAXED:
         entry["relaxed"] = RELAXED[r["id"]]
+    if r["id"] in RELAXED_CELLS:
+        entry["relaxed_cells"] = RELAXED_CELLS[r["id"]]
     if r["id"] in DELEGATED:
         entry["delegated"] = DELEGATED[r["id"]]
     if r["id"] in NATIVE_ROWS:

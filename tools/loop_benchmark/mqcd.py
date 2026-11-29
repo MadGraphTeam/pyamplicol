@@ -30,9 +30,13 @@ ones, each only the carrier that needed it:
 2. binary64 against our own double-double at the same point (the user's O1
    rule): E <= 1e-12 -> 1e-12, 1e-12 < E <= 1e-9 -> E, E > 1e-9 outside the
    binary64 scope: reported with E and the true error, not asserted (rule 3
-   still holds it); the Born (no estimate) is held to 1e-12;
+   still holds it); the Born (no estimate) is held to 1e-12, relaxed per row
+   where stated (``relaxed["2born"]``, the Born alone);
 3. the binary64 error against double-double is at most 10 E per coefficient
-   at every point;
+   at every point, relaxed per row where stated (``relaxed["3"]``, a factor
+   between ``BRACKET`` and ``RULE3_CEILING``: the owner's ruling of
+   2026-11-27, an estimate within a couple of digits of the true error is not
+   a finding);
 4. the poles equal Catani's: double-double within max(1e-24, 10 E_DD),
    binary64 in the bands of rule 2; the predicted and unpredicted sector sets
    equal the manifest's;
@@ -120,6 +124,11 @@ ATTENTION = 1e-5
 O1_STRICT = 1e-12  # rule 2: E <= 1e-12
 O1_CAP = 1e-9  # rule 2: E above it is outside the binary64 scope
 BRACKET = 10  # rule 3 (and the 10 E bounds of rules 4-6)
+# A row's rule-3 relaxation (``relaxed["3"]``) is a bracketing factor, not a
+# tolerance: at least BRACKET and at most two digits above the estimate (the
+# owner's ruling of 2026-11-27); rules 4-6 and the Ward estimate factor keep
+# BRACKET.
+RULE3_CEILING = 100
 DD_FLOOR = 1e-24  # rules 4-6
 # A helicity configuration vanishes (its Born is an exact zero, so MadLoop's
 # values are the rounding of a zero and are compared absolutely) when our
@@ -271,6 +280,9 @@ class Row:
     # relaxes on this row ("2": rule 2's binary64 bound, at least this; "6":
     # rule 6's 40 against 60 digits), at most ``ATTENTION``.
     relaxed: Mapping[str, float] = field(default_factory=dict)
+    # Cell-scoped relaxations (``RelaxedCell``): a bound for one rule on named
+    # cells (squared order, coefficient, points) only, with its reason.
+    relaxed_cells: tuple[RelaxedCell, ...] = ()
     # Rule 1's relative tolerance (``REFERENCE_TOLERANCE``; a 2->4+ row whose
     # providers need it ``REFERENCE_TOLERANCE_HIGH``; the manifest states it).
     reference_tolerance: float = REFERENCE_TOLERANCE
@@ -385,7 +397,8 @@ class Row:
             if data.get("ward_legs") is None
             else tuple(int(x) for x in data["ward_legs"]),
             ward_parameters=dict(data.get("ward_parameters") or {}),
-            relaxed={k: float(v) for k, v in (data.get("relaxed") or {}).items()},
+            relaxed=_relaxed(data),
+            relaxed_cells=_relaxed_cells(data),
             reference_tolerance=float(
                 data.get("reference_tolerance", REFERENCE_TOLERANCE)
             ),
@@ -429,6 +442,89 @@ class Row:
         row's nightly points are the ones its default tier does not run)."""
 
         return tuple(self.points.get(tier, ()))
+
+
+def _relaxed(data: Mapping[str, Any]) -> dict[str, float]:
+    """A manifest row's ``relaxed`` entries; a rule-3 factor outside
+    [``BRACKET``, ``RULE3_CEILING``] is refused."""
+
+    relaxed = {k: float(v) for k, v in (data.get("relaxed") or {}).items()}
+    factor = relaxed.get("3")
+    if factor is not None and not BRACKET <= factor <= RULE3_CEILING:
+        raise ValueError(
+            f"row {data.get('id')!r}: relaxed rule-3 factor {factor:g} outside "
+            f"[{BRACKET}, {RULE3_CEILING}] (the owner's ruling of 2026-11-27: "
+            "two digits at most)"
+        )
+    return relaxed
+
+
+# The rules a cell-scoped relaxation can name.
+RELAXED_CELL_RULES = ("2",)
+
+
+@dataclass(frozen=True)
+class RelaxedCell:
+    """A rule's bound on named cells of a row only: the squared order
+    (``sector``, as ``sector_text`` prints it), the coefficient (``born`` or a
+    Laurent coefficient) and the points; every other cell keeps the rule.
+    ``bound`` is the rule's tolerance there (rule 2: relative), at most
+    ``ATTENTION``; ``reason`` states the measurement and the ruling."""
+
+    rule: str
+    sector: str
+    coefficient: str
+    points: tuple[int, ...]
+    bound: float
+    reason: str
+
+    def covers(self, rule: str, index: int, sector: str, coefficient: str) -> bool:
+        return (
+            rule == self.rule
+            and index in self.points
+            and sector == self.sector
+            and coefficient == self.coefficient
+        )
+
+
+def _relaxed_cells(data: Mapping[str, Any]) -> tuple[RelaxedCell, ...]:
+    """A manifest row's ``relaxed_cells``; an entry naming no point, no
+    coefficient, no squared order or no reason, a rule no cell relaxes, or a
+    bound outside (0, ``ATTENTION``] is refused."""
+
+    cells = []
+    for entry in data.get("relaxed_cells") or ():
+        where = f"row {data.get('id')!r}: relaxed cell {entry!r}"
+        rule, coefficient = str(entry.get("rule", "")), entry.get("coefficient")
+        points, sector = entry.get("points") or (), entry.get("sector")
+        bound, reason = float(entry.get("bound", 0.0)), entry.get("reason")
+        if rule not in RELAXED_CELL_RULES:
+            raise ValueError(f"{where}: rule {rule!r} has no cell relaxation")
+        if coefficient not in COEFFICIENTS:
+            raise ValueError(f"{where}: names no coefficient of {COEFFICIENTS}")
+        if not points or not all(isinstance(k, int) for k in points):
+            raise ValueError(f"{where}: names no point")
+        if not sector or not reason:
+            raise ValueError(f"{where}: names no squared order or no reason")
+        if not 0.0 < bound <= ATTENTION:
+            raise ValueError(f"{where}: bound outside (0, {ATTENTION:g}]")
+        cells.append(
+            RelaxedCell(rule, sector, coefficient, tuple(points), bound, reason)
+        )
+    return tuple(cells)
+
+
+def cell_bound(row: Row, rule: str, index: int, sector: str, coefficient: str) -> float:
+    """The bound of ``row``'s relaxed cells covering one cell (0: none)."""
+
+    return max(
+        (
+            c.bound
+            for c in row.relaxed_cells
+            if c.covers(rule, index, sector, coefficient)
+        ),
+        default=0.0,
+    )
 
 
 def load_manifest(path: Path = MANIFEST) -> dict[str, Any]:
@@ -2360,12 +2456,16 @@ def rule2_and_3(
     row: Row, reference: Reference, index: int, b64: Evaluated, dd: Evaluated
 ) -> list[Check]:
     """Binary64 against double-double at the same point: the O1 bands (rule
-    2; at least the row's ``relaxed["2"]``) and the tenfold bracketing of the
-    estimate (rule 3). A coefficient outside the O1 scope is reported with E
-    and its true error, not asserted."""
+    2; at least the row's ``relaxed["2"]``, and for the Born alone its
+    ``relaxed["2born"]``) and the tenfold bracketing of the
+    estimate (rule 3: 10 E, relaxed per row where stated, ``relaxed["3"]``).
+    A coefficient outside the O1 scope is reported with E and its true error,
+    not asserted."""
 
     checks = []
     floor = row.relaxed.get("2", 0.0)
+    bracket = row.relaxed.get("3", BRACKET)
+    born_bound = max(O1_STRICT, floor, row.relaxed.get("2born", 0.0))
     for sector, value in dd.born.items():
         mine = b64.born.get(sector)
         text = sector_text(sector)
@@ -2378,7 +2478,7 @@ def rule2_and_3(
                                 note=note))  # fmt: skip
             continue
         error = relative(mine, value)
-        bound = max(O1_STRICT, floor)
+        bound = max(born_bound, cell_bound(row, "2", index, text, "born"))
         checks.append(
             Check(
                 "2",
@@ -2403,7 +2503,8 @@ def rule2_and_3(
             got = mine[k]
             absolute = _absolute(got, truth)
             e_abs = estimate[k]
-            # Rule 3: the estimate brackets the true error tenfold.
+            # Rule 3: the estimate brackets the true error tenfold (relaxed
+            # per row where stated, ``relaxed["3"]``).
             checks.append(
                 Check(
                     "3",
@@ -2414,9 +2515,9 @@ def rule2_and_3(
                     str(got),
                     str(truth),
                     absolute,
-                    BRACKET * e_abs,
-                    absolute <= BRACKET * e_abs,
-                    note="absolute error against 10 E",
+                    bracket * e_abs,
+                    absolute <= bracket * e_abs,
+                    note=f"absolute error against {bracket:g} E",
                 )
             )
             if _vanishing(row, text, name):
@@ -2460,7 +2561,9 @@ def rule2_and_3(
                     )
                 )
             else:
-                bound = max(bound, floor)
+                cell = cell_bound(row, "2", index, text, name)
+                bound = max(bound, floor, cell)
+                note = f"E = {e_rel:.3g}" + (f"; relaxed cell {cell:g}" if cell else "")
                 checks.append(
                     Check(
                         "2",
@@ -2473,7 +2576,7 @@ def rule2_and_3(
                         error,
                         bound,
                         error <= bound,
-                        note=f"E = {e_rel:.3g}",
+                        note=note,
                     )
                 )
     return checks
@@ -3501,8 +3604,123 @@ def reference_record_checks(row: Row, reference: Reference, index: int) -> list[
     return checks
 
 
+def _unbounded_normalization(entry: Mapping[str, Any], physical: Any) -> bool:
+    """Whether a Ward row is inconclusive because its physical normalization
+    rests on lanes served without accuracy evidence that carry NO finite
+    bound: an infinite absolute bound on the physical point ``physical``
+    (``ward.uncertified_bounds``). A finite bound over a vanishing central
+    scale is not one (its ratio to the scale is infinite, its interval is
+    not)."""
+
+    from pyamplicol.loops.v2 import ward
+
+    if entry.get("virtual_passed") is not None or physical is None:
+        return False
+    virtual = physical.components["virtual"]
+    width = len(next(iter(virtual.values())).coefficients)
+    bounds = ward.uncertified_bounds(physical, list(virtual), width)
+    return any(not math.isfinite(b) for row in bounds.values() for b in row)
+
+
+def _finite(value: Any) -> bool:
+    """Whether a coefficient (real or complex) is finite."""
+
+    z = complex(value)
+    return math.isfinite(z.real) and math.isfinite(z.imag)
+
+
+def _finite_result(result: Any) -> bool:
+    """Whether every coefficient of a Ward evaluation's components and Born
+    is finite (``PointResult``)."""
+
+    for blocks in result.components.values():
+        for laurent in blocks.values():
+            if not all(_finite(x) for x in laurent.coefficients):
+                return False
+    return all(_finite(x) for x in (getattr(result, "born", None) or {}).values())
+
+
+def _finite_row(entry: Mapping[str, Any]) -> bool:
+    """Whether a Ward row's ratios (``ward.ward_row``: its parts and Born
+    ratio) are finite."""
+
+    parts = [x for values in entry["parts"].values() for x in values]
+    return all(math.isfinite(x) for x in (*parts, entry["born"]))
+
+
+def _binary64_evidence(
+    result: Any, double_double: Mapping[str, Any], label: tuple[Any, ...]
+) -> bool:
+    """Whether the binary64 Ward evaluation ``result`` of leg and factor
+    ``label`` supplies the evidence for its residual V_k (per sector and
+    Laurent coefficient) at the CERTIFIED double-double physical scale S_k
+    of the same point (``double_double``: that carrier's
+    ``ward.ward_check``; its physical point carries no lane served without
+    accuracy evidence; ``ward.ward_row``'s scale, floored for vanishing
+    coefficients). Every piece of evidence is FINITE: the double-double
+    physical point (its scale and bare coefficients), the double-double row
+    of ``label`` and its evaluation, the binary64 estimate and residual; a
+    non-finite one refuses. Then the estimate E_k brackets the residual
+    within the Ward estimate factor (|V_k| <= 10 E_k), and the residual is
+    small against the scale: within rule 2's band max(1e-12 S_k, E_k), E_k
+    counted at most up to the binary64 scope (1e-9 S_k). The substituted
+    lanes' own uncertified bound is not read: the finite estimate and the
+    finite independent scale are the evidence."""
+
+    from pyamplicol.loops.v2 import ward
+
+    physical = double_double.get("physical")
+    if result is None or physical is None or result.stability is None:
+        return False
+    rows = double_double.get("rows") or ()
+    results = double_double.get("results") or ()
+    found = [
+        (entry, evaluated)
+        for entry, evaluated in zip(rows, results, strict=False)
+        if (entry["leg"], tuple(entry["factor"])) == label
+    ]
+    if len(found) != 1 or len(results) != len(rows):
+        return False
+    ((entry, evaluated),) = found
+    if not (
+        _finite_result(physical) and _finite_result(evaluated) and _finite_row(entry)
+    ):
+        return False
+    virtual = physical.components["virtual"]
+    width = len(next(iter(virtual.values())).coefficients)
+    certified = ward.uncertified_bounds(physical, list(virtual), width)
+    if any(b for bounds in certified.values() for b in bounds):
+        return False
+    measured = ward.ward_scales(physical)
+    floor = ward.scale_floor(physical)
+    vanishing = ward.vanishing_coefficients(physical, width)
+    scale = [
+        max(s, floor) if zero else s
+        for s, zero in zip(measured, vanishing, strict=True)
+    ]
+    if not all(math.isfinite(s) for s in scale):
+        return False
+    for sector, laurent in result.components["virtual"].items():
+        estimate = result.stability.absolute.get(sector)
+        if estimate is None:
+            return False
+        for k, size in enumerate(scale):
+            residual = abs(complex(laurent.coefficients[k]))
+            e = abs(complex(estimate.coefficients[k]))
+            if not (math.isfinite(residual) and math.isfinite(e)):
+                return False
+            small = max(ward.BINARY64_FLOOR * size, min(e, ward.BINARY64_SCOPE * size))
+            if not residual <= ward.ESTIMATE_FACTOR * e or not residual <= small:
+                return False
+    return True
+
+
 def rule_ward(
-    row: Row, index: int, carrier: str, check: Mapping[str, Any]
+    row: Row,
+    index: int,
+    carrier: str,
+    check: Mapping[str, Any],
+    double_double: Mapping[str, Any] | None = None,
 ) -> list[Check]:
     """The ``ward`` extra (O10, ``ward.ward_check`` of one point and
     carrier): per leg and factor c the substituted Born over the physical
@@ -3511,12 +3729,27 @@ def rule_ward(
     |V_k| / max(1e-12 scale_k, E_k) <= 1, E within the binary64 scope and
     |V_k| <= 10 E_k). A binary64 evaluation outside the O1 scope (E_k >
     1e-9 of the scale) is not asserted; its estimate must still bracket
-    |V_k| tenfold (rule 3)."""
+    |V_k| tenfold (rule 3).
+
+    A binary64 row that is inconclusive only because its physical
+    normalization rests on uncertified lanes with an infinite bound
+    (``_unbounded_normalization``) is not asserted only when the binary64
+    evaluation itself supplies the evidence (``_binary64_evidence``): every
+    piece of it finite, its estimate is present and brackets the residual
+    within the Ward estimate factor, and the residual is small against the
+    certified double-double physical scale of the same point
+    (``double_double``, that carrier's ``ward.ward_check``), whose row of the
+    same leg and factor passes. Anything else fails as before."""
 
     from pyamplicol.loops.v2 import ward
 
+    decided = {
+        (entry["leg"], tuple(entry["factor"])): entry.get("virtual_passed") is True
+        for entry in (double_double or {}).get("rows", ())
+    }
+    results = check.get("results") or [None] * len(check["rows"])
     checks = []
-    for entry in check["rows"]:
+    for entry, result in zip(check["rows"], results, strict=True):
         label = f"leg {entry['leg']}, c = {complex(*entry['factor'])}"
         checks.append(Check(
             "ward", index, carrier, label, "born", "", "0", entry["born"],
@@ -3546,6 +3779,21 @@ def rule_ward(
         else:
             error, bound = max(virtual), math.nan
             note = "no binary64 criterion without the reduction-direction check"
+        if (
+            carrier == "double"
+            and not passed
+            and _unbounded_normalization(entry, check.get("physical"))
+            and decided.get((entry["leg"], tuple(entry["factor"])))
+            and _binary64_evidence(
+                result, double_double, (entry["leg"], tuple(entry["factor"]))
+            )
+        ):
+            passed, asserted = True, False
+            note = (
+                "binary64: not asserted, normalisation on uncertified lanes; "
+                "its estimate brackets the residual, small against the "
+                "certified double-double scale, whose row passes; " + note
+            )
         checks.append(Check(
             "ward", index, carrier, label, "virtual", "", "0", error, bound,
             passed, asserted=asserted, note=note))  # fmt: skip
@@ -3882,8 +4130,14 @@ def run_row(
     if "ward" in extras:
         start = time.perf_counter()
         for index in extra_points:
+            # Double-double first: a binary64 row whose normalisation rests on
+            # unbounded uncertified lanes is decided by it (``rule_ward``).
+            decided = run.ward(index, "double-double")
             for carrier in ("double", "double-double"):
-                found = rule_ward(row, index, carrier, run.ward(index, carrier))
+                check = (
+                    decided if carrier == "double-double" else run.ward(index, carrier)
+                )
+                found = rule_ward(row, index, carrier, check, double_double=decided)
                 if "ward" in row.diagnostic_extras:
                     found = diagnostics(found)
                 checks += found
