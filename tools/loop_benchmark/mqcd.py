@@ -30,7 +30,8 @@ ones, each only the carrier that needed it:
 2. binary64 against our own double-double at the same point (the user's O1
    rule): E <= 1e-12 -> 1e-12, 1e-12 < E <= 1e-9 -> E, E > 1e-9 outside the
    binary64 scope: reported with E and the true error, not asserted (rule 3
-   still holds it); the Born (no estimate) is held to 1e-12;
+   still holds it); the Born (no estimate) is held to 1e-12, relaxed per row
+   where stated (``relaxed["2born"]``, the Born alone);
 3. the binary64 error against double-double is at most 10 E per coefficient
    at every point, relaxed per row where stated (``relaxed["3"]``, a factor
    between ``BRACKET`` and ``RULE3_CEILING``: the owner's ruling of
@@ -121,15 +122,6 @@ REFERENCE_TOLERANCE_CEILING = 1e-7
 # require attention)"): the ceiling of a row's ``relaxed`` tolerances.
 ATTENTION = 1e-5
 O1_STRICT = 1e-12  # rule 2: E <= 1e-12
-# Rule 2's binary64 Born bound near a collinear pair: a tree evaluated in
-# binary64 at a point whose smallest pair angle is theta loses digits like
-# u / theta^2 (u = 2^-53). A09@collinear (u u~ > g g g against MadLoop in
-# quadruple precision) measured 1.29e-9, 5.78e-9 and 6.1e-7 at theta = 1e-3,
-# 1e-4 and 1e-5, against u / theta^2 = 1.1e-10, 1.1e-8 and 1.1e-6; the bound
-# max(O1_STRICT, 20 u / theta^2) is 2.2e-9, 2.2e-7 and 2.2e-5 there and
-# O1_STRICT at every regular point (theta of order one).
-COLLINEAR_BORN_FACTOR = 20.0
-UNIT_ROUNDOFF = 2.0**-53
 O1_CAP = 1e-9  # rule 2: E above it is outside the binary64 scope
 BRACKET = 10  # rule 3 (and the 10 E bounds of rules 4-6)
 # A row's rule-3 relaxation (``relaxed["3"]``) is a bracketing factor, not a
@@ -2388,40 +2380,12 @@ def _reference_check(
     )
 
 
-def smallest_pair_angle(point: Sequence[Sequence[Any]]) -> float:
-    """The smallest angle between the three-momenta of two legs of ``point``
-    (legs at rest are left out); pi without two moving legs."""
-
-    vectors = []
-    for momentum in point:
-        x, y, z = (float(c) for c in momentum[1:4])
-        norm = math.sqrt(x * x + y * y + z * z)
-        if norm > 0.0:
-            vectors.append((x / norm, y / norm, z / norm))
-    smallest = math.pi
-    for i, a in enumerate(vectors):
-        for b in vectors[i + 1 :]:
-            # The chord between unit vectors: well conditioned at small angles.
-            chord = math.dist(a, b)
-            smallest = min(smallest, 2.0 * math.asin(min(1.0, chord / 2.0)))
-    return smallest
-
-
-def collinear_born_bound(point: Sequence[Sequence[Any]]) -> float:
-    """Rule 2's binary64 Born bound at ``point``: max(O1_STRICT, 20 u /
-    theta^2), theta its smallest pair angle (``COLLINEAR_BORN_FACTOR``)."""
-
-    theta = smallest_pair_angle(point)
-    if theta == 0.0:
-        return math.inf
-    return max(O1_STRICT, COLLINEAR_BORN_FACTOR * UNIT_ROUNDOFF / theta**2)
-
-
 def rule2_and_3(
     row: Row, reference: Reference, index: int, b64: Evaluated, dd: Evaluated
 ) -> list[Check]:
     """Binary64 against double-double at the same point: the O1 bands (rule
-    2; at least the row's ``relaxed["2"]``) and the tenfold bracketing of the
+    2; at least the row's ``relaxed["2"]``, and for the Born alone its
+    ``relaxed["2born"]``) and the tenfold bracketing of the
     estimate (rule 3: 10 E, relaxed per row where stated, ``relaxed["3"]``).
     A coefficient outside the O1 scope is reported with E and its true error,
     not asserted."""
@@ -2429,7 +2393,7 @@ def rule2_and_3(
     checks = []
     floor = row.relaxed.get("2", 0.0)
     bracket = row.relaxed.get("3", BRACKET)
-    born_bound = max(collinear_born_bound(reference.points[index]), floor)
+    born_bound = max(O1_STRICT, floor, row.relaxed.get("2born", 0.0))
     for sector, value in dd.born.items():
         mine = b64.born.get(sector)
         text = sector_text(sector)
@@ -3566,16 +3530,63 @@ def reference_record_checks(row: Row, reference: Reference, index: int) -> list[
     return checks
 
 
-def _unbounded_normalization(entry: Mapping[str, Any]) -> bool:
-    """Whether a Ward row's verdict is inconclusive only because its physical
-    normalization rests on lanes served without accuracy evidence that carry
-    no finite bound (``ward.ward_row``: a non-finite upper end of
-    ``scale_interval``)."""
+def _unbounded_normalization(entry: Mapping[str, Any], physical: Any) -> bool:
+    """Whether a Ward row is inconclusive because its physical normalization
+    rests on lanes served without accuracy evidence that carry NO finite
+    bound: an infinite absolute bound on the physical point ``physical``
+    (``ward.uncertified_bounds``). A finite bound over a vanishing central
+    scale is not one (its ratio to the scale is infinite, its interval is
+    not)."""
 
-    interval = entry.get("scale_interval") or ()
-    return entry.get("virtual_passed") is None and any(
-        not math.isfinite(high) for _low, high in interval
-    )
+    from pyamplicol.loops.v2 import ward
+
+    if entry.get("virtual_passed") is not None or physical is None:
+        return False
+    virtual = physical.components["virtual"]
+    width = len(next(iter(virtual.values())).coefficients)
+    bounds = ward.uncertified_bounds(physical, list(virtual), width)
+    return any(not math.isfinite(b) for row in bounds.values() for b in row)
+
+
+def _binary64_evidence(result: Any, double_double: Mapping[str, Any]) -> bool:
+    """Whether the binary64 Ward evaluation ``result`` supplies the evidence
+    for its residual V_k (per sector and Laurent coefficient) at the
+    CERTIFIED double-double physical scale S_k of the same point
+    (``double_double["physical"]``, carrying no lane served without accuracy
+    evidence; ``ward.ward_row``'s scale, floored for vanishing
+    coefficients): its estimate E_k is present, brackets the residual within
+    the Ward estimate factor (|V_k| <= 10 E_k), and the residual is small
+    against the scale: within rule 2's band max(1e-12 S_k, E_k), E_k counted
+    at most up to the binary64 scope (1e-9 S_k)."""
+
+    from pyamplicol.loops.v2 import ward
+
+    physical = double_double.get("physical")
+    if result is None or physical is None or result.stability is None:
+        return False
+    virtual = physical.components["virtual"]
+    width = len(next(iter(virtual.values())).coefficients)
+    certified = ward.uncertified_bounds(physical, list(virtual), width)
+    if any(b for bounds in certified.values() for b in bounds):
+        return False
+    measured = ward.ward_scales(physical)
+    floor = ward.scale_floor(physical)
+    vanishing = ward.vanishing_coefficients(physical, width)
+    scale = [
+        max(s, floor) if zero else s
+        for s, zero in zip(measured, vanishing, strict=True)
+    ]
+    for sector, laurent in result.components["virtual"].items():
+        estimate = result.stability.absolute.get(sector)
+        if estimate is None:
+            return False
+        for k, size in enumerate(scale):
+            residual = abs(complex(laurent.coefficients[k]))
+            e = abs(float(estimate.coefficients[k]))
+            small = max(ward.BINARY64_FLOOR * size, min(e, ward.BINARY64_SCOPE * size))
+            if not residual <= ward.ESTIMATE_FACTOR * e or not residual <= small:
+                return False
+    return True
 
 
 def rule_ward(
@@ -3595,12 +3606,14 @@ def rule_ward(
     |V_k| tenfold (rule 3).
 
     A binary64 row that is inconclusive only because its physical
-    normalization rests on uncertified lanes with no finite bound
-    (``_unbounded_normalization``) is not asserted when the double-double
-    row of the same point, leg and factor (``double_double``, that carrier's
-    ``ward.ward_check``) passes: binary64 then carries no accuracy evidence
-    for the scale, and the double-double check decides. Without a passing
-    double-double row it fails as before."""
+    normalization rests on uncertified lanes with an infinite bound
+    (``_unbounded_normalization``) is not asserted only when the binary64
+    evaluation itself supplies the evidence (``_binary64_evidence``): its
+    estimate is present and brackets the residual within the Ward estimate
+    factor, and the residual is small against the certified double-double
+    physical scale of the same point (``double_double``, that carrier's
+    ``ward.ward_check``), whose row of the same leg and factor passes.
+    Anything else fails as before."""
 
     from pyamplicol.loops.v2 import ward
 
@@ -3608,8 +3621,9 @@ def rule_ward(
         (entry["leg"], tuple(entry["factor"])): entry.get("virtual_passed") is True
         for entry in (double_double or {}).get("rows", ())
     }
+    results = check.get("results") or [None] * len(check["rows"])
     checks = []
-    for entry in check["rows"]:
+    for entry, result in zip(check["rows"], results, strict=True):
         label = f"leg {entry['leg']}, c = {complex(*entry['factor'])}"
         checks.append(Check(
             "ward", index, carrier, label, "born", "", "0", entry["born"],
@@ -3642,13 +3656,15 @@ def rule_ward(
         if (
             carrier == "double"
             and not passed
-            and _unbounded_normalization(entry)
+            and _unbounded_normalization(entry, check.get("physical"))
             and decided.get((entry["leg"], tuple(entry["factor"])))
+            and _binary64_evidence(result, double_double)
         ):
             passed, asserted = True, False
             note = (
                 "binary64: not asserted, normalisation on uncertified lanes; "
-                "double-double passes; " + note
+                "its estimate brackets the residual, small against the "
+                "certified double-double scale, whose row passes; " + note
             )
         checks.append(Check(
             "ward", index, carrier, label, "virtual", "", "0", error, bound,
