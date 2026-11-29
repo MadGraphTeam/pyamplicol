@@ -1905,7 +1905,12 @@ RELAXED = {
     # tmp/ms-validate fs, r6, r5).
     "SC05": {"4dd": 1e-12},
     "TT05": {"4dd": 1e-14},
-    "TT06": {"4dd": 1e-13},
+    # g b > t t~ b, rule 3: the binary64 finite parts of QCD^2 QED^6 at points
+    # 0 and 3 are 1.4e-9 and 1.3e-9 off double-double against estimates of
+    # 6.9e-11 and 6.4e-11 (about 20 times); an estimate within two digits of
+    # the true error is not a finding (the owner's ruling of 2026-11-27):
+    # bracketed at 100 E.
+    "TT06": {"4dd": 1e-13, "3": 100},
     "TT03": {"2": 1e-8, "4": 1e-8},
     # h h > h h: the vanishing QED^6 single pole in binary64 is the rounding
     # residue of the cancelling UV poles, -3.3e-15 = 1e-11 F_s at points 0

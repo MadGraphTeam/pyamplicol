@@ -32,7 +32,10 @@ ones, each only the carrier that needed it:
    binary64 scope: reported with E and the true error, not asserted (rule 3
    still holds it); the Born (no estimate) is held to 1e-12;
 3. the binary64 error against double-double is at most 10 E per coefficient
-   at every point;
+   at every point, relaxed per row where stated (``relaxed["3"]``, a factor
+   between ``BRACKET`` and ``RULE3_CEILING``: the owner's ruling of
+   2026-11-27, an estimate within a couple of digits of the true error is not
+   a finding);
 4. the poles equal Catani's: double-double within max(1e-24, 10 E_DD),
    binary64 in the bands of rule 2; the predicted and unpredicted sector sets
    equal the manifest's;
@@ -129,6 +132,11 @@ COLLINEAR_BORN_FACTOR = 20.0
 UNIT_ROUNDOFF = 2.0**-53
 O1_CAP = 1e-9  # rule 2: E above it is outside the binary64 scope
 BRACKET = 10  # rule 3 (and the 10 E bounds of rules 4-6)
+# A row's rule-3 relaxation (``relaxed["3"]``) is a bracketing factor, not a
+# tolerance: at least BRACKET and at most two digits above the estimate (the
+# owner's ruling of 2026-11-27); rules 4-6 and the Ward estimate factor keep
+# BRACKET.
+RULE3_CEILING = 100
 DD_FLOOR = 1e-24  # rules 4-6
 # A helicity configuration vanishes (its Born is an exact zero, so MadLoop's
 # values are the rounding of a zero and are compared absolutely) when our
@@ -394,7 +402,7 @@ class Row:
             if data.get("ward_legs") is None
             else tuple(int(x) for x in data["ward_legs"]),
             ward_parameters=dict(data.get("ward_parameters") or {}),
-            relaxed={k: float(v) for k, v in (data.get("relaxed") or {}).items()},
+            relaxed=_relaxed(data),
             reference_tolerance=float(
                 data.get("reference_tolerance", REFERENCE_TOLERANCE)
             ),
@@ -438,6 +446,21 @@ class Row:
         row's nightly points are the ones its default tier does not run)."""
 
         return tuple(self.points.get(tier, ()))
+
+
+def _relaxed(data: Mapping[str, Any]) -> dict[str, float]:
+    """A manifest row's ``relaxed`` entries; a rule-3 factor outside
+    [``BRACKET``, ``RULE3_CEILING``] is refused."""
+
+    relaxed = {k: float(v) for k, v in (data.get("relaxed") or {}).items()}
+    factor = relaxed.get("3")
+    if factor is not None and not BRACKET <= factor <= RULE3_CEILING:
+        raise ValueError(
+            f"row {data.get('id')!r}: relaxed rule-3 factor {factor:g} outside "
+            f"[{BRACKET}, {RULE3_CEILING}] (the owner's ruling of 2026-11-27: "
+            "two digits at most)"
+        )
+    return relaxed
 
 
 def load_manifest(path: Path = MANIFEST) -> dict[str, Any]:
@@ -2399,11 +2422,13 @@ def rule2_and_3(
 ) -> list[Check]:
     """Binary64 against double-double at the same point: the O1 bands (rule
     2; at least the row's ``relaxed["2"]``) and the tenfold bracketing of the
-    estimate (rule 3). A coefficient outside the O1 scope is reported with E
-    and its true error, not asserted."""
+    estimate (rule 3: 10 E, relaxed per row where stated, ``relaxed["3"]``).
+    A coefficient outside the O1 scope is reported with E and its true error,
+    not asserted."""
 
     checks = []
     floor = row.relaxed.get("2", 0.0)
+    bracket = row.relaxed.get("3", BRACKET)
     born_bound = max(collinear_born_bound(reference.points[index]), floor)
     for sector, value in dd.born.items():
         mine = b64.born.get(sector)
@@ -2442,7 +2467,8 @@ def rule2_and_3(
             got = mine[k]
             absolute = _absolute(got, truth)
             e_abs = estimate[k]
-            # Rule 3: the estimate brackets the true error tenfold.
+            # Rule 3: the estimate brackets the true error tenfold (relaxed
+            # per row where stated, ``relaxed["3"]``).
             checks.append(
                 Check(
                     "3",
@@ -2453,9 +2479,9 @@ def rule2_and_3(
                     str(got),
                     str(truth),
                     absolute,
-                    BRACKET * e_abs,
-                    absolute <= BRACKET * e_abs,
-                    note="absolute error against 10 E",
+                    bracket * e_abs,
+                    absolute <= bracket * e_abs,
+                    note=f"absolute error against {bracket:g} E",
                 )
             )
             if _vanishing(row, text, name):
