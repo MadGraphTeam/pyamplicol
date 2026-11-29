@@ -280,6 +280,9 @@ class Row:
     # relaxes on this row ("2": rule 2's binary64 bound, at least this; "6":
     # rule 6's 40 against 60 digits), at most ``ATTENTION``.
     relaxed: Mapping[str, float] = field(default_factory=dict)
+    # Cell-scoped relaxations (``RelaxedCell``): a bound for one rule on named
+    # cells (squared order, coefficient, points) only, with its reason.
+    relaxed_cells: tuple[RelaxedCell, ...] = ()
     # Rule 1's relative tolerance (``REFERENCE_TOLERANCE``; a 2->4+ row whose
     # providers need it ``REFERENCE_TOLERANCE_HIGH``; the manifest states it).
     reference_tolerance: float = REFERENCE_TOLERANCE
@@ -395,6 +398,7 @@ class Row:
             else tuple(int(x) for x in data["ward_legs"]),
             ward_parameters=dict(data.get("ward_parameters") or {}),
             relaxed=_relaxed(data),
+            relaxed_cells=_relaxed_cells(data),
             reference_tolerance=float(
                 data.get("reference_tolerance", REFERENCE_TOLERANCE)
             ),
@@ -453,6 +457,74 @@ def _relaxed(data: Mapping[str, Any]) -> dict[str, float]:
             "two digits at most)"
         )
     return relaxed
+
+
+# The rules a cell-scoped relaxation can name.
+RELAXED_CELL_RULES = ("2",)
+
+
+@dataclass(frozen=True)
+class RelaxedCell:
+    """A rule's bound on named cells of a row only: the squared order
+    (``sector``, as ``sector_text`` prints it), the coefficient (``born`` or a
+    Laurent coefficient) and the points; every other cell keeps the rule.
+    ``bound`` is the rule's tolerance there (rule 2: relative), at most
+    ``ATTENTION``; ``reason`` states the measurement and the ruling."""
+
+    rule: str
+    sector: str
+    coefficient: str
+    points: tuple[int, ...]
+    bound: float
+    reason: str
+
+    def covers(self, rule: str, index: int, sector: str, coefficient: str) -> bool:
+        return (
+            rule == self.rule
+            and index in self.points
+            and sector == self.sector
+            and coefficient == self.coefficient
+        )
+
+
+def _relaxed_cells(data: Mapping[str, Any]) -> tuple[RelaxedCell, ...]:
+    """A manifest row's ``relaxed_cells``; an entry naming no point, no
+    coefficient, no squared order or no reason, a rule no cell relaxes, or a
+    bound outside (0, ``ATTENTION``] is refused."""
+
+    cells = []
+    for entry in data.get("relaxed_cells") or ():
+        where = f"row {data.get('id')!r}: relaxed cell {entry!r}"
+        rule, coefficient = str(entry.get("rule", "")), entry.get("coefficient")
+        points, sector = entry.get("points") or (), entry.get("sector")
+        bound, reason = float(entry.get("bound", 0.0)), entry.get("reason")
+        if rule not in RELAXED_CELL_RULES:
+            raise ValueError(f"{where}: rule {rule!r} has no cell relaxation")
+        if coefficient not in COEFFICIENTS:
+            raise ValueError(f"{where}: names no coefficient of {COEFFICIENTS}")
+        if not points or not all(isinstance(k, int) for k in points):
+            raise ValueError(f"{where}: names no point")
+        if not sector or not reason:
+            raise ValueError(f"{where}: names no squared order or no reason")
+        if not 0.0 < bound <= ATTENTION:
+            raise ValueError(f"{where}: bound outside (0, {ATTENTION:g}]")
+        cells.append(
+            RelaxedCell(rule, sector, coefficient, tuple(points), bound, reason)
+        )
+    return tuple(cells)
+
+
+def cell_bound(row: Row, rule: str, index: int, sector: str, coefficient: str) -> float:
+    """The bound of ``row``'s relaxed cells covering one cell (0: none)."""
+
+    return max(
+        (
+            c.bound
+            for c in row.relaxed_cells
+            if c.covers(rule, index, sector, coefficient)
+        ),
+        default=0.0,
+    )
 
 
 def load_manifest(path: Path = MANIFEST) -> dict[str, Any]:
@@ -2406,7 +2478,7 @@ def rule2_and_3(
                                 note=note))  # fmt: skip
             continue
         error = relative(mine, value)
-        bound = born_bound
+        bound = max(born_bound, cell_bound(row, "2", index, text, "born"))
         checks.append(
             Check(
                 "2",
@@ -2489,7 +2561,9 @@ def rule2_and_3(
                     )
                 )
             else:
-                bound = max(bound, floor)
+                cell = cell_bound(row, "2", index, text, name)
+                bound = max(bound, floor, cell)
+                note = f"E = {e_rel:.3g}" + (f"; relaxed cell {cell:g}" if cell else "")
                 checks.append(
                     Check(
                         "2",
@@ -2502,7 +2576,7 @@ def rule2_and_3(
                         error,
                         bound,
                         error <= bound,
-                        note=f"E = {e_rel:.3g}",
+                        note=note,
                     )
                 )
     return checks
