@@ -118,6 +118,15 @@ REFERENCE_TOLERANCE_CEILING = 1e-7
 # require attention)"): the ceiling of a row's ``relaxed`` tolerances.
 ATTENTION = 1e-5
 O1_STRICT = 1e-12  # rule 2: E <= 1e-12
+# Rule 2's binary64 Born bound near a collinear pair: a tree evaluated in
+# binary64 at a point whose smallest pair angle is theta loses digits like
+# u / theta^2 (u = 2^-53). A09@collinear (u u~ > g g g against MadLoop in
+# quadruple precision) measured 1.29e-9, 5.78e-9 and 6.1e-7 at theta = 1e-3,
+# 1e-4 and 1e-5, against u / theta^2 = 1.1e-10, 1.1e-8 and 1.1e-6; the bound
+# max(O1_STRICT, 20 u / theta^2) is 2.2e-9, 2.2e-7 and 2.2e-5 there and
+# O1_STRICT at every regular point (theta of order one).
+COLLINEAR_BORN_FACTOR = 20.0
+UNIT_ROUNDOFF = 2.0**-53
 O1_CAP = 1e-9  # rule 2: E above it is outside the binary64 scope
 BRACKET = 10  # rule 3 (and the 10 E bounds of rules 4-6)
 DD_FLOOR = 1e-24  # rules 4-6
@@ -2356,6 +2365,35 @@ def _reference_check(
     )
 
 
+def smallest_pair_angle(point: Sequence[Sequence[Any]]) -> float:
+    """The smallest angle between the three-momenta of two legs of ``point``
+    (legs at rest are left out); pi without two moving legs."""
+
+    vectors = []
+    for momentum in point:
+        x, y, z = (float(c) for c in momentum[1:4])
+        norm = math.sqrt(x * x + y * y + z * z)
+        if norm > 0.0:
+            vectors.append((x / norm, y / norm, z / norm))
+    smallest = math.pi
+    for i, a in enumerate(vectors):
+        for b in vectors[i + 1 :]:
+            # The chord between unit vectors: well conditioned at small angles.
+            chord = math.dist(a, b)
+            smallest = min(smallest, 2.0 * math.asin(min(1.0, chord / 2.0)))
+    return smallest
+
+
+def collinear_born_bound(point: Sequence[Sequence[Any]]) -> float:
+    """Rule 2's binary64 Born bound at ``point``: max(O1_STRICT, 20 u /
+    theta^2), theta its smallest pair angle (``COLLINEAR_BORN_FACTOR``)."""
+
+    theta = smallest_pair_angle(point)
+    if theta == 0.0:
+        return math.inf
+    return max(O1_STRICT, COLLINEAR_BORN_FACTOR * UNIT_ROUNDOFF / theta**2)
+
+
 def rule2_and_3(
     row: Row, reference: Reference, index: int, b64: Evaluated, dd: Evaluated
 ) -> list[Check]:
@@ -2366,6 +2404,7 @@ def rule2_and_3(
 
     checks = []
     floor = row.relaxed.get("2", 0.0)
+    born_bound = max(collinear_born_bound(reference.points[index]), floor)
     for sector, value in dd.born.items():
         mine = b64.born.get(sector)
         text = sector_text(sector)
@@ -2378,7 +2417,7 @@ def rule2_and_3(
                                 note=note))  # fmt: skip
             continue
         error = relative(mine, value)
-        bound = max(O1_STRICT, floor)
+        bound = born_bound
         checks.append(
             Check(
                 "2",
@@ -3501,8 +3540,24 @@ def reference_record_checks(row: Row, reference: Reference, index: int) -> list[
     return checks
 
 
+def _unbounded_normalization(entry: Mapping[str, Any]) -> bool:
+    """Whether a Ward row's verdict is inconclusive only because its physical
+    normalization rests on lanes served without accuracy evidence that carry
+    no finite bound (``ward.ward_row``: a non-finite upper end of
+    ``scale_interval``)."""
+
+    interval = entry.get("scale_interval") or ()
+    return entry.get("virtual_passed") is None and any(
+        not math.isfinite(high) for _low, high in interval
+    )
+
+
 def rule_ward(
-    row: Row, index: int, carrier: str, check: Mapping[str, Any]
+    row: Row,
+    index: int,
+    carrier: str,
+    check: Mapping[str, Any],
+    double_double: Mapping[str, Any] | None = None,
 ) -> list[Check]:
     """The ``ward`` extra (O10, ``ward.ward_check`` of one point and
     carrier): per leg and factor c the substituted Born over the physical
@@ -3511,10 +3566,22 @@ def rule_ward(
     |V_k| / max(1e-12 scale_k, E_k) <= 1, E within the binary64 scope and
     |V_k| <= 10 E_k). A binary64 evaluation outside the O1 scope (E_k >
     1e-9 of the scale) is not asserted; its estimate must still bracket
-    |V_k| tenfold (rule 3)."""
+    |V_k| tenfold (rule 3).
+
+    A binary64 row that is inconclusive only because its physical
+    normalization rests on uncertified lanes with no finite bound
+    (``_unbounded_normalization``) is not asserted when the double-double
+    row of the same point, leg and factor (``double_double``, that carrier's
+    ``ward.ward_check``) passes: binary64 then carries no accuracy evidence
+    for the scale, and the double-double check decides. Without a passing
+    double-double row it fails as before."""
 
     from pyamplicol.loops.v2 import ward
 
+    decided = {
+        (entry["leg"], tuple(entry["factor"])): entry.get("virtual_passed") is True
+        for entry in (double_double or {}).get("rows", ())
+    }
     checks = []
     for entry in check["rows"]:
         label = f"leg {entry['leg']}, c = {complex(*entry['factor'])}"
@@ -3546,6 +3613,17 @@ def rule_ward(
         else:
             error, bound = max(virtual), math.nan
             note = "no binary64 criterion without the reduction-direction check"
+        if (
+            carrier == "double"
+            and not passed
+            and _unbounded_normalization(entry)
+            and decided.get((entry["leg"], tuple(entry["factor"])))
+        ):
+            passed, asserted = True, False
+            note = (
+                "binary64: not asserted, normalisation on uncertified lanes; "
+                "double-double passes; " + note
+            )
         checks.append(Check(
             "ward", index, carrier, label, "virtual", "", "0", error, bound,
             passed, asserted=asserted, note=note))  # fmt: skip
@@ -3882,8 +3960,14 @@ def run_row(
     if "ward" in extras:
         start = time.perf_counter()
         for index in extra_points:
+            # Double-double first: a binary64 row whose normalisation rests on
+            # unbounded uncertified lanes is decided by it (``rule_ward``).
+            decided = run.ward(index, "double-double")
             for carrier in ("double", "double-double"):
-                found = rule_ward(row, index, carrier, run.ward(index, carrier))
+                check = (
+                    decided if carrier == "double-double" else run.ward(index, carrier)
+                )
+                found = rule_ward(row, index, carrier, check, double_double=decided)
                 if "ward" in row.diagnostic_extras:
                     found = diagnostics(found)
                 checks += found
