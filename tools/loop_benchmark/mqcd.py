@@ -3548,21 +3548,69 @@ def _unbounded_normalization(entry: Mapping[str, Any], physical: Any) -> bool:
     return any(not math.isfinite(b) for row in bounds.values() for b in row)
 
 
-def _binary64_evidence(result: Any, double_double: Mapping[str, Any]) -> bool:
-    """Whether the binary64 Ward evaluation ``result`` supplies the evidence
-    for its residual V_k (per sector and Laurent coefficient) at the
-    CERTIFIED double-double physical scale S_k of the same point
-    (``double_double["physical"]``, carrying no lane served without accuracy
-    evidence; ``ward.ward_row``'s scale, floored for vanishing
-    coefficients): its estimate E_k is present, brackets the residual within
-    the Ward estimate factor (|V_k| <= 10 E_k), and the residual is small
-    against the scale: within rule 2's band max(1e-12 S_k, E_k), E_k counted
-    at most up to the binary64 scope (1e-9 S_k)."""
+def _finite(value: Any) -> bool:
+    """Whether a coefficient (real or complex) is finite."""
+
+    z = complex(value)
+    return math.isfinite(z.real) and math.isfinite(z.imag)
+
+
+def _finite_result(result: Any) -> bool:
+    """Whether every coefficient of a Ward evaluation's components and Born
+    is finite (``PointResult``)."""
+
+    for blocks in result.components.values():
+        for laurent in blocks.values():
+            if not all(_finite(x) for x in laurent.coefficients):
+                return False
+    return all(_finite(x) for x in (getattr(result, "born", None) or {}).values())
+
+
+def _finite_row(entry: Mapping[str, Any]) -> bool:
+    """Whether a Ward row's ratios (``ward.ward_row``: its parts and Born
+    ratio) are finite."""
+
+    parts = [x for values in entry["parts"].values() for x in values]
+    return all(math.isfinite(x) for x in (*parts, entry["born"]))
+
+
+def _binary64_evidence(
+    result: Any, double_double: Mapping[str, Any], label: tuple[Any, ...]
+) -> bool:
+    """Whether the binary64 Ward evaluation ``result`` of leg and factor
+    ``label`` supplies the evidence for its residual V_k (per sector and
+    Laurent coefficient) at the CERTIFIED double-double physical scale S_k
+    of the same point (``double_double``: that carrier's
+    ``ward.ward_check``; its physical point carries no lane served without
+    accuracy evidence; ``ward.ward_row``'s scale, floored for vanishing
+    coefficients). Every piece of evidence is FINITE: the double-double
+    physical point (its scale and bare coefficients), the double-double row
+    of ``label`` and its evaluation, the binary64 estimate and residual; a
+    non-finite one refuses. Then the estimate E_k brackets the residual
+    within the Ward estimate factor (|V_k| <= 10 E_k), and the residual is
+    small against the scale: within rule 2's band max(1e-12 S_k, E_k), E_k
+    counted at most up to the binary64 scope (1e-9 S_k). The substituted
+    lanes' own uncertified bound is not read: the finite estimate and the
+    finite independent scale are the evidence."""
 
     from pyamplicol.loops.v2 import ward
 
     physical = double_double.get("physical")
     if result is None or physical is None or result.stability is None:
+        return False
+    rows = double_double.get("rows") or ()
+    results = double_double.get("results") or ()
+    found = [
+        (entry, evaluated)
+        for entry, evaluated in zip(rows, results, strict=False)
+        if (entry["leg"], tuple(entry["factor"])) == label
+    ]
+    if len(found) != 1 or len(results) != len(rows):
+        return False
+    ((entry, evaluated),) = found
+    if not (
+        _finite_result(physical) and _finite_result(evaluated) and _finite_row(entry)
+    ):
         return False
     virtual = physical.components["virtual"]
     width = len(next(iter(virtual.values())).coefficients)
@@ -3576,13 +3624,17 @@ def _binary64_evidence(result: Any, double_double: Mapping[str, Any]) -> bool:
         max(s, floor) if zero else s
         for s, zero in zip(measured, vanishing, strict=True)
     ]
+    if not all(math.isfinite(s) for s in scale):
+        return False
     for sector, laurent in result.components["virtual"].items():
         estimate = result.stability.absolute.get(sector)
         if estimate is None:
             return False
         for k, size in enumerate(scale):
             residual = abs(complex(laurent.coefficients[k]))
-            e = abs(float(estimate.coefficients[k]))
+            e = abs(complex(estimate.coefficients[k]))
+            if not (math.isfinite(residual) and math.isfinite(e)):
+                return False
             small = max(ward.BINARY64_FLOOR * size, min(e, ward.BINARY64_SCOPE * size))
             if not residual <= ward.ESTIMATE_FACTOR * e or not residual <= small:
                 return False
@@ -3608,12 +3660,12 @@ def rule_ward(
     A binary64 row that is inconclusive only because its physical
     normalization rests on uncertified lanes with an infinite bound
     (``_unbounded_normalization``) is not asserted only when the binary64
-    evaluation itself supplies the evidence (``_binary64_evidence``): its
-    estimate is present and brackets the residual within the Ward estimate
-    factor, and the residual is small against the certified double-double
-    physical scale of the same point (``double_double``, that carrier's
-    ``ward.ward_check``), whose row of the same leg and factor passes.
-    Anything else fails as before."""
+    evaluation itself supplies the evidence (``_binary64_evidence``): every
+    piece of it finite, its estimate is present and brackets the residual
+    within the Ward estimate factor, and the residual is small against the
+    certified double-double physical scale of the same point
+    (``double_double``, that carrier's ``ward.ward_check``), whose row of the
+    same leg and factor passes. Anything else fails as before."""
 
     from pyamplicol.loops.v2 import ward
 
@@ -3658,7 +3710,9 @@ def rule_ward(
             and not passed
             and _unbounded_normalization(entry, check.get("physical"))
             and decided.get((entry["leg"], tuple(entry["factor"])))
-            and _binary64_evidence(result, double_double)
+            and _binary64_evidence(
+                result, double_double, (entry["leg"], tuple(entry["factor"]))
+            )
         ):
             passed, asserted = True, False
             note = (
