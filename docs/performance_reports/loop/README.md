@@ -1,3 +1,9 @@
+---
+title: One-loop benchmark report
+parent: Development
+nav_order: 18
+description: "How the one-loop benchmark report is built from its data and scripts."
+---
 # pyAmpliCol one-loop benchmark report
 
 `benchmarks.typ` is the source of `benchmarks.pdf`, the one-loop benchmark
