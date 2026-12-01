@@ -138,11 +138,12 @@ request, backend, batch and revision.
 
 ## Regenerate
 
-- `g1.json`, `g1-values.json`: `python -m tools.loop_benchmark pyamplicol
-  <process>`, `… providers <process>`, `… stability <process>` on pinned idle
-  cores, then `… gate <records> --json data/g1.json --values-json
-  data/g1-values.json --reference-root ROOT --meta date=… slice_revision=…
-  slice_lc_revision=… slice_build=… slice_native_digest=…` (the module
+- `g1.json`, `g1-values.json`:
+  `python -m tools.loop_benchmark pyamplicol <process>`,
+  `… providers <process>`, `… stability <process>` on pinned idle
+  cores, then
+  `… gate <records> --json data/g1.json --values-json data/g1-values.json --reference-root ROOT --meta date=… slice_revision=… slice_lc_revision=… slice_build=… slice_native_digest=…`
+  (the module
   docstrings of `tools/loop_benchmark` give the protocol).
 - `msm-g1.json`, `msm-g1-values.json`: the same `gate` over the EW records with
   `--host-spread <g1.json host_provider_spread>`.
