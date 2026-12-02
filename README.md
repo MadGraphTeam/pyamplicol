@@ -232,3 +232,5 @@ pyAmpliCol is distributed under the
 on Symbolica, SymJIT, NinjaRS, TIRust and oneloopmaster; see the
 [third-party notices](https://github.com/MadGraphTeam/pyamplicol/blob/main/THIRD_PARTY_NOTICES.md)
 and the [licensing page](https://madgraph.org/pyamplicol/user/symbolica-and-licensing/).
+
+<!-- CI proof: a README-only change, not for merging. -->
