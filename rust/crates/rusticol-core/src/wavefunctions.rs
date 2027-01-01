@@ -57,15 +57,17 @@ where
     }
 }
 
+/// The larger value; `left` where the two are equal or not comparable, so that
+/// a NaN in `left` stays one.
 #[cfg(feature = "symbolica-runtime")]
 pub(super) fn t_max<T>(left: &T, right: &T) -> T
 where
     T: RealLike + PartialOrd + Clone,
 {
-    if left >= right {
-        left.clone()
-    } else {
+    if left < right {
         right.clone()
+    } else {
+        left.clone()
     }
 }
 
@@ -1447,6 +1449,85 @@ mod tests {
                                 }
                             }
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    /// A momentum component that is not a number leaves no finite source, as
+    /// in binary64: a maximum that took zero for `max(NaN, 0)` put the leg on
+    /// the axis, where its transverse momentum does not enter.
+    #[cfg(feature = "symbolica-runtime")]
+    #[test]
+    fn generic_sources_propagate_a_nan_component() {
+        use super::{
+            ext_antiquark_dirac_generic, ext_antiquark_weyl_generic, ext_dirac_massive_generic,
+            ext_gluon_generic, ext_massive_vector_generic, ext_quark_dirac,
+            ext_quark_dirac_generic, ext_quark_weyl_generic,
+        };
+        use symbolica::domains::float::{DoubleFloat, Float, Real, RealLike};
+
+        fn sources<T>(p: [f64; 4], helicity: i32) -> Vec<(&'static str, Vec<Complex<T>>)>
+        where
+            T: Real + RealLike + PartialOrd + From<f64>,
+        {
+            let (p, mass) = (p.map(T::from), T::from(173.0));
+            let massive = |antiparticle| {
+                ext_dirac_massive_generic(&p, helicity, mass.clone(), antiparticle)
+                    .unwrap()
+                    .to_vec()
+            };
+            let chirality = if p[0] > T::new_zero() { 1 } else { -1 } * helicity;
+            vec![
+                ("quark", ext_quark_dirac_generic(&p, helicity).to_vec()),
+                (
+                    "antiquark",
+                    ext_antiquark_dirac_generic(&p, helicity).to_vec(),
+                ),
+                (
+                    "Weyl quark",
+                    ext_quark_weyl_generic(&p, helicity, chirality),
+                ),
+                (
+                    "Weyl antiquark",
+                    ext_antiquark_weyl_generic(&p, helicity, chirality),
+                ),
+                ("massive quark", massive(false)),
+                ("massive antiquark", massive(true)),
+                (
+                    "massive vector",
+                    ext_massive_vector_generic(&p, helicity, mass.clone()).to_vec(),
+                ),
+                ("gluon", ext_gluon_generic(&p, helicity).to_vec()),
+            ]
+        }
+        fn check<T>(p: [f64; 4], helicity: i32, finite: bool)
+        where
+            T: Real + RealLike + PartialOrd + From<f64>,
+        {
+            for (name, source) in sources::<T>(p, helicity) {
+                let all_finite = source
+                    .iter()
+                    .all(|z| z.re.to_f64().is_finite() && z.im.to_f64().is_finite());
+                assert_eq!(all_finite, finite, "{name} {p:?} {helicity}: {source:?}");
+            }
+        }
+        for sign in [1.0, -1.0] {
+            for pz in [300.0, -300.0] {
+                let p = [650.0, 250.0, 520.0, pz].map(|x: f64| sign * x);
+                for helicity in [-1, 1] {
+                    check::<DoubleFloat>(p, helicity, true);
+                    check::<Float>(p, helicity, true);
+                    // A NaN energy has no sign, which selects the Weyl
+                    // components that vanish identically.
+                    for component in 1..4 {
+                        let mut p = p;
+                        p[component] = f64::NAN;
+                        check::<DoubleFloat>(p, helicity, false);
+                        check::<Float>(p, helicity, false);
+                        let binary64 = ext_quark_dirac(p, helicity);
+                        assert!(binary64.iter().any(|z| z.re.is_nan() || z.im.is_nan()));
                     }
                 }
             }
