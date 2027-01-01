@@ -259,9 +259,13 @@ impl DirectAmplitudeOrderSplit {
                 .closure_components()
                 .get(range.clone())
                 .ok_or_else(|| invalid("order-split closure range is out of bounds"))?;
-            let first = *components
-                .first()
-                .ok_or_else(|| invalid("order-split destination has no closure rows"))?;
+            // A zero colour flow's destination owns no closure rows: its exact
+            // zero amplitude is the whole of one order component (component 0;
+            // every other component of it is zero as well).
+            let Some(&first) = components.first() else {
+                destination_orders.push(DirectDestinationOrders::Single(0));
+                continue;
+            };
             if components.iter().all(|&component| component == first) {
                 destination_orders.push(DirectDestinationOrders::Single(first));
                 continue;
@@ -331,8 +335,25 @@ impl DirectReplaySelectorPlan {
         self.multiplicity
     }
 
+    /// The complex factor replay applies to each representative amplitude:
+    /// the phase times the multiplicity. The recurrence export publishes this
+    /// value, so both read it from here.
+    pub fn amplitude_scale(&self) -> (f64, f64) {
+        let multiplicity = f64::from(self.multiplicity);
+        (self.phase_re * multiplicity, self.phase_im * multiplicity)
+    }
+
     pub fn mapped_external_source_slot(&self, representative_source_slot: u32) -> Option<u32> {
         self.source_permutation
+            .get(representative_source_slot as usize)
+            .copied()
+    }
+
+    pub(crate) fn mapped_external_source_sign(
+        &self,
+        representative_source_slot: u32,
+    ) -> Option<i32> {
+        self.source_momentum_signs
             .get(representative_source_slot as usize)
             .copied()
     }
@@ -352,7 +373,7 @@ impl DirectReplaySelectorPlan {
             .sum()
     }
 
-    fn selected_row_groups(&self) -> &[DirectRowGroupDescriptor] {
+    pub(crate) fn selected_row_groups(&self) -> &[DirectRowGroupDescriptor] {
         self.destination_program
             .as_ref()
             .map_or(self.row_groups.as_ref(), |program| {
@@ -495,6 +516,10 @@ pub struct DirectRecurrenceExecutionRuntime {
 }
 
 impl DirectRecurrenceExecutionRuntime {
+    pub(crate) fn export_fanout(&self) -> &DirectContributionFanoutProgram {
+        &self.contribution_fanout
+    }
+
     /// Allocate the initial workspace and convert the plan's exact factors to
     /// their persistent binary64 split-complex catalog. Packed-capable
     /// runtimes defer aligned tiled point storage until it is needed.
@@ -1511,8 +1536,7 @@ impl DirectRecurrenceExecutionRuntime {
         point_count: u32,
     ) -> RusticolResult<()> {
         let started = PROFILE.then(Instant::now);
-        let scale_re = selector.phase_re * f64::from(selector.multiplicity);
-        let scale_im = selector.phase_im * f64::from(selector.multiplicity);
+        let (scale_re, scale_im) = selector.amplitude_scale();
         let point_stride = self.point_stride as usize;
         let active_points = point_count as usize;
         let mut scaled_values = 0_u64;
@@ -1537,10 +1561,8 @@ impl DirectRecurrenceExecutionRuntime {
             let values_re = &mut amplitude_re[start..end];
             let values_im = &mut amplitude_im[start..end];
             for point in 0..active_points {
-                let value_re = values_re[point];
-                let value_im = values_im[point];
-                values_re[point] = value_re * scale_re - value_im * scale_im;
-                values_im[point] = value_re * scale_im + value_im * scale_re;
+                (values_re[point], values_im[point]) =
+                    apply_replay_scale(values_re[point], values_im[point], scale_re, scale_im);
             }
             scaled_values = scaled_values.saturating_add(u64::from(point_count));
         }
@@ -2668,7 +2690,10 @@ fn selected_replay_row_groups(
             selected.push(run);
         }
     }
-    if selected.is_empty() {
+    // A zero colour flow (a certified structural-zero sector whose
+    // destinations own no closure rows) executes nothing: its cleared
+    // destination is its exact zero amplitude.
+    if selected.is_empty() && !is_zero_flow_sector(plan, representative_sector_id) {
         return Err(RusticolError::integrity(format!(
             "direct recurrence representative sector {representative_sector_id} has no executable rows"
         )));
@@ -2736,7 +2761,33 @@ fn amplitude_clear_ranges(plan: &DirectRecurrencePlan) -> RusticolResult<Vec<Ran
             "amplitude",
         )?;
     }
+    // Zero colour-flow destinations own no closure rows; clearing them is
+    // their exact zero amplitude. Plans without one keep the same ranges.
+    for destination in plan
+        .amplitude_destinations()
+        .iter()
+        .filter(|destination| destination.closure_row_count == 0)
+    {
+        mark_range(
+            &mut marked,
+            destination.id as usize,
+            1,
+            "zero-flow amplitude",
+        )?;
+    }
     compact_ranges(&marked, "amplitude")
+}
+
+/// Whether every amplitude destination of `sector_id` is a zero colour flow
+/// (owns no closure rows), and there is at least one.
+fn is_zero_flow_sector(plan: &DirectRecurrencePlan, sector_id: u32) -> bool {
+    let mut destinations = plan
+        .amplitude_destinations()
+        .iter()
+        .filter(|destination| destination.target_sector_id == sector_id)
+        .peekable();
+    destinations.peek().is_some()
+        && destinations.all(|destination| destination.closure_row_count == 0)
 }
 
 fn zeroed_marks(len: usize, label: &str) -> RusticolResult<Vec<u8>> {
@@ -2860,6 +2911,21 @@ fn fill_external_momentum_term<const INITIALIZE: bool, const SOURCE_MAJOR: bool>
             }
         }
     }
+}
+
+/// Multiply one representative amplitude by its replay scale, value first,
+/// as an ordinary complex product without fused operations.
+#[inline(always)]
+pub(crate) fn apply_replay_scale(
+    value_re: f64,
+    value_im: f64,
+    scale_re: f64,
+    scale_im: f64,
+) -> (f64, f64) {
+    (
+        value_re * scale_re - value_im * scale_im,
+        value_re * scale_im + value_im * scale_re,
+    )
 }
 
 fn validate_split_values(

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import filecmp
 import hashlib
 import json
 import lzma
@@ -17,7 +18,6 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-import arithmetic as arithmetic_module
 from native_build_identity import load_native_build_contract
 
 SDK_SOURCES = (
@@ -122,12 +122,6 @@ def _host_target(root: Path) -> str:
     raise RuntimeError("rustc -vV did not report a host target")
 
 
-def host_target(root: Path) -> str:
-    """Return the Rust host target triple (the only SDK target)."""
-
-    return _host_target(root)
-
-
 def _requested_target(host: str) -> str:
     requested = (
         os.environ.get("CARGO_BUILD_TARGET")
@@ -217,18 +211,8 @@ def _native_tokens(stderr: str) -> list[str]:
     return shlex.split(matches[0])
 
 
-def _typed_link_arguments(
-    tokens: list[str],
-    target: str,
-    *,
-    shared_libraries: tuple[str, ...] = (),
-) -> dict[str, Any]:
-    """Classify rustc's native link requirements.
-
-    ``shared_libraries`` names the libraries the SDK ships itself (the shared
-    arithmetic runtime of a distribution wheel). They are recorded by name in
-    ``shared`` here; ``build_sdk`` replaces them by the shipped files.
-    """
+def _typed_link_arguments(tokens: list[str], target: str) -> dict[str, Any]:
+    """Classify rustc's native link requirements."""
 
     libraries = MACOS_LIBRARIES if "apple-darwin" in target else LINUX_LIBRARIES
     result: dict[str, Any] = {
@@ -237,7 +221,6 @@ def _typed_link_arguments(
         "system_libraries": [],
         "frameworks": [],
     }
-    shipped: list[str] = []
     index = 0
     while index < len(tokens):
         token = tokens[index]
@@ -253,11 +236,6 @@ def _typed_link_arguments(
             continue
         if token.startswith("-l") and len(token) > 2:
             library = token[2:]
-            if library in shared_libraries:
-                if library not in shipped:
-                    shipped.append(library)
-                index += 1
-                continue
             if library not in libraries:
                 raise RuntimeError(
                     f"native system library is not allowlisted: {library}"
@@ -276,13 +254,6 @@ def _typed_link_arguments(
         ):
             raise RuntimeError(f"non-relocatable native link token: {token}")
         raise RuntimeError(f"unsupported native link token: {token}")
-    if set(shipped) != set(shared_libraries):
-        raise RuntimeError(
-            "the SDK archive does not link the shared libraries it ships: "
-            f"linked {sorted(shipped)}, shipped {sorted(shared_libraries)}"
-        )
-    if shipped:
-        result["shared"] = shipped
     return result
 
 
@@ -425,17 +396,16 @@ def _c_api_exports(
     return exports
 
 
-def _native_link_flags(
-    link: Mapping[str, Any],
-    target: str,
-    *,
-    shared_files: tuple[Path, ...] = (),
-) -> list[str]:
+def _native_link_flags(link: Mapping[str, Any], target: str) -> list[str]:
     if link.get("target") != target:
         raise RuntimeError("Rusticol native link metadata targets the wrong platform")
-    flags: list[str] = [str(path) for path in shared_files]
-    for directory in dict.fromkeys(path.parent for path in shared_files):
-        flags.append(f"-Wl,-rpath,{directory}")
+    flags: list[str] = []
+    # rusticol-config --libs's section garbage collection (rusticol_config.
+    # section_gc_flags): the probe links as consumers do.
+    if "apple-darwin" in target:
+        flags.append("-Wl,-dead_strip")
+    elif "-linux-" in target:
+        flags.append("-Wl,--gc-sections")
     libraries = link.get("system_libraries")
     frameworks = link.get("frameworks")
     if not isinstance(libraries, list) or not all(
@@ -459,7 +429,6 @@ def _validate_archive_linkage(
     link: Mapping[str, Any],
     target: str,
     virtual_header: Path | None = None,
-    shared_files: tuple[Path, ...] = (),
 ) -> None:
     """Link and execute a probe that references every declared C ABI export."""
 
@@ -498,7 +467,7 @@ int main(void) {{
             *(["-I", str(virtual_header.parent)] if virtual_header is not None else []),
             str(probe_source),
             str(archive),
-            *_native_link_flags(link, target, shared_files=shared_files),
+            *_native_link_flags(link, target),
             "-o",
             str(probe_binary),
         ]
@@ -623,20 +592,56 @@ def _ensure_sdk_workspace_member(root: Path) -> None:
     )
 
 
+def _update_staging(fresh: Path, staging: Path) -> None:
+    """Make ``staging`` hold exactly the files of ``fresh`` and remove ``fresh``.
+
+    The Python extension's build script copies the staging into Cargo's
+    OUT_DIR and reruns when a staged file is newer than its last run
+    (``rerun-if-changed``). Files whose bytes did not change therefore keep
+    their modification time, so an unchanged rebuild does not rerun the script
+    and relink the extension; changed and new files are moved in with the
+    fresh modification time they were written with.
+    """
+
+    if staging.exists() and any(
+        path.is_symlink() or not (path.is_dir() or path.is_file())
+        for path in staging.rglob("*")
+    ):
+        shutil.rmtree(staging)
+    if not staging.exists():
+        fresh.rename(staging)
+        return
+    for current in sorted(staging.rglob("*"), reverse=True):
+        replacement = fresh / current.relative_to(staging)
+        kept = replacement.is_dir() if current.is_dir() else replacement.is_file()
+        if kept:
+            continue
+        if current.is_dir():
+            shutil.rmtree(current)
+        else:
+            current.unlink()
+    for path in sorted(fresh.rglob("*")):
+        destination = staging / path.relative_to(fresh)
+        if path.is_dir():
+            destination.mkdir(exist_ok=True)
+        elif not (
+            destination.is_file() and filecmp.cmp(path, destination, shallow=False)
+        ):
+            os.replace(path, destination)
+    shutil.rmtree(fresh)
+
+
 def build_sdk(
     root: Path,
     target_dir: Path,
     *,
-    arithmetic: arithmetic_module.ArithmeticRuntime | None = None,
     compress_archive: bool = False,
 ) -> Path:
-    """Build the C SDK; with ``arithmetic``, link GMP/MPFR/MPC as shared libraries.
+    """Build the C SDK's static archive (GMP, MPFR and MPC included).
 
-    The shared libraries are then shipped in ``lib/`` next to the archive and
-    listed in ``link.json`` (``shared_libraries``, link order), for
-    ``rusticol-config --libs``. With ``compress_archive`` the validated static
-    archive ships as ``lib/<archive>.xz`` (distribution wheels); metadata.json
-    names it and records the unpacked archive's SHA-256 and size.
+    With ``compress_archive`` the validated static archive ships as
+    ``lib/<archive>.xz`` (distribution wheels); metadata.json names it and
+    records the unpacked archive's SHA-256 and size.
     """
 
     _ensure_sdk_workspace_member(root)
@@ -658,11 +663,6 @@ def build_sdk(
             *profile_arguments,
             "--package",
             str(sdk_contract["package"]),
-            *(
-                ("--features", arithmetic_module.CARGO_FEATURE)
-                if arithmetic is not None
-                else ()
-            ),
             "--target",
             target,
             "--message-format=json-render-diagnostics",
@@ -688,21 +688,9 @@ def build_sdk(
     archive = _static_library(messages)
     if not archive.is_file():
         raise RuntimeError(f"cargo reported a missing static archive: {archive}")
-    link = _typed_link_arguments(
-        _native_tokens(completed.stderr),
-        target,
-        shared_libraries=(
-            arithmetic_module.LINK_ORDER if arithmetic is not None else ()
-        ),
-    )
+    link = _typed_link_arguments(_native_tokens(completed.stderr), target)
     archive = _stripped_archive(
         archive, target_dir.parent / "sdk-archive" / archive.name, target
-    )
-    shipped = tuple(link.pop("shared", ()))
-    shared_files = (
-        tuple(arithmetic.libraries[name] for name in shipped)
-        if arithmetic is not None
-        else ()
     )
     _scan_archive(archive)
     _scan_archive_symbols(archive)
@@ -712,14 +700,17 @@ def build_sdk(
         virtual_header=root / "rust/loop-reduction/sdk/include/rusticol_virtual.h",
         link=link,
         target=target,
-        shared_files=shared_files,
     )
 
     staging = target_dir.parent / "wheel-data" / "_sdk"
     if staging.is_symlink() or (staging.exists() and not staging.is_dir()):
         raise RuntimeError(f"Rusticol SDK staging path is unsafe: {staging}")
-    if staging.exists():
-        shutil.rmtree(staging)
+    # Written beside the staging, then moved in file by file (_update_staging).
+    fresh = staging.with_name("_sdk.next")
+    if fresh.is_symlink() or (fresh.exists() and not fresh.is_dir()):
+        raise RuntimeError(f"Rusticol SDK staging path is unsafe: {fresh}")
+    if fresh.exists():
+        shutil.rmtree(fresh)
     rust_source = root / RUST_SDK_SOURCE
     if not rust_source.is_file():
         raise RuntimeError(f"missing Rusticol SDK source: {rust_source}")
@@ -727,33 +718,22 @@ def build_sdk(
         source = root / source_name
         if not source.is_file():
             raise RuntimeError(f"missing Rusticol SDK source: {source}")
-        destination = staging / destination_name
+        destination = fresh / destination_name
         destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(source, destination)
+        shutil.copy(source, destination)
 
     archive_name = (
         "rusticol_capi.lib" if archive.suffix == ".lib" else "librusticol_capi.a"
     )
-    library = staging / "lib" / archive_name
+    library = fresh / "lib" / archive_name
     library.parent.mkdir(parents=True, exist_ok=True)
     compression: dict[str, Any] | None = None
     if compress_archive:
         library = library.with_name(f"{archive_name}.{ARCHIVE_COMPRESSION}")
         compression = _compressed_archive(archive, library)
     else:
-        shutil.copy2(archive, library)
-    if arithmetic is not None:
-        staged = dict(
-            zip(
-                arithmetic_module.LINK_ORDER,
-                arithmetic_module.stage_sdk_libraries(
-                    arithmetic, library.parent, os.environ
-                ),
-                strict=True,
-            )
-        )
-        link["shared_libraries"] = [f"lib/{staged[name]}" for name in shipped]
-    (staging / "link.json").write_text(
+        shutil.copy(archive, library)
+    (fresh / "link.json").write_text(
         json.dumps(link, indent=2, sort_keys=True) + "\n",
         encoding="utf-8",
     )
@@ -767,8 +747,9 @@ def build_sdk(
     }
     if compression is not None:
         metadata["archive_compression"] = compression
-    (staging / "metadata.json").write_text(
+    (fresh / "metadata.json").write_text(
         json.dumps(metadata, indent=2, sort_keys=True) + "\n",
         encoding="utf-8",
     )
+    _update_staging(fresh, staging)
     return staging

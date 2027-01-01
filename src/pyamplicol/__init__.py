@@ -13,7 +13,10 @@ from contextlib import suppress as _suppress
 from importlib import import_module
 from typing import TYPE_CHECKING, Any
 
-from . import _native_loader
+from . import (
+    _clock,  # noqa: F401  (first: the command's clock)
+    _native_loader,
+)
 
 # First: pyamplicol._rusticol is loaded only after the running glibc is checked
 # against the library's ELF version requirements (NativePlatformError).
@@ -51,15 +54,22 @@ try:
         # key can still license this process, otherwise use restricted mode.
         with _suppress(ValueError, PermissionError):
             _set_library_key(
-                "SU-419-pyamplicol-2028.01.01-"
-                "KJBO3RLZJ3H5FKU5CL756QLKZCURABBCKRGHZRK5OVIUQXZBCLJTOUQPHXYVTANIX"
-                "SCKI6YTZDWGH2NWHQIBCPDUO5GVW2STVMP3MCQ"
+                "SU-419-pyamplicol-2028.03.01-"
+                "TYDKOSXVRWSMFPFBTI7UZTZD2BA2ZLWJEJYGU7ZC3MED6ZHYT4PYZWALKUUCGIRIN"
+                "HCWHEZIDIRXAHPJWEA65PTHXPEPLJUBUCRCKCQ"
             )
 finally:
     if _previous_banner is None:
         _os.environ.pop("SYMBOLICA_HIDE_BANNER", None)
     else:
         _os.environ["SYMBOLICA_HIDE_BANNER"] = _previous_banner
+if _symbolica is not None and _os.environ.get("PYAMPLICOL_SYMBOL_AUDIT"):
+    # The test runs' audit of symbol creation (``_internal.symbol_audit``),
+    # before any module of the package imports Symbolica's S and E.
+    from ._internal import symbol_audit as _symbol_audit
+
+    _symbol_audit.install()
+    del _symbol_audit
 del _os, _suppress, _previous_banner, _symbolica, _set_library_key
 
 if TYPE_CHECKING:
@@ -88,6 +98,7 @@ if TYPE_CHECKING:
         GenerationError,
         GenerationPlan,
         GenerationResult,
+        GenerationStatistics,
         Generator,
         HelicityConfiguration,
         ModelCompilationIssue,
@@ -96,16 +107,23 @@ if TYPE_CHECKING:
         ModelParameter,
         ModelSource,
         NativePlatformError,
+        NoTreeDiagramError,
         PhysicsReduction,
         ProcessAlias,
+        ProcessIdCollisionError,
         ProcessPhysics,
         ProcessRequest,
+        ProcessSelectionError,
         ProcessSet,
         PyAmpliColError,
         ReductionGroup,
         ReductionUnavailable,
+        RequestFilterError,
         ResolvedEvaluation,
+        ResourceExhaustedError,
         Runtime,
+        SymbolTableError,
+        SymbolTableForkError,
         TreeGradedEvaluation,
         TreeOrderEvaluation,
         WarmUpResult,
@@ -113,6 +131,7 @@ if TYPE_CHECKING:
         generate,
         group_processes,
         load,
+        reserve_symbols,
     )
     from .api.virtual_results import (
         LaurentCoefficients,
@@ -191,6 +210,7 @@ __all__ = [
     "GenerationError",
     "GenerationPlan",
     "GenerationResult",
+    "GenerationStatistics",
     "Generator",
     "GradedCorrelatedEvaluation",
     "HelicityConfiguration",
@@ -202,23 +222,30 @@ __all__ = [
     "ModelParameter",
     "ModelSource",
     "NativePlatformError",
+    "NoTreeDiagramError",
     "NumericalAccuracyWarning",
     "PhysicsReduction",
     "ProcessAlias",
+    "ProcessIdCollisionError",
     "ProcessPhysics",
     "ProcessRequest",
+    "ProcessSelectionError",
     "ProcessSet",
     "PyAmpliColError",
     "R2Strategy",
     "ReductionBackend",
     "ReductionGroup",
     "ReductionUnavailable",
+    "RequestFilterError",
     "ResolvedEvaluation",
     "ResolvedVirtualEvaluation",
+    "ResourceExhaustedError",
     "ResultWarning",
     "RunConfig",
     "Runtime",
     "SplitGluon",
+    "SymbolTableError",
+    "SymbolTableForkError",
     "TreeGradedEvaluation",
     "TreeOrderEvaluation",
     "VirtualArithmeticSpec",
@@ -240,6 +267,7 @@ __all__ = [
     "generate",
     "group_processes",
     "load",
+    "reserve_symbols",
 ]
 
 _ERROR_EXPORTS = (
@@ -251,8 +279,15 @@ _ERROR_EXPORTS = (
     "GenerationError",
     "ModelError",
     "NativePlatformError",
+    "NoTreeDiagramError",
+    "ProcessIdCollisionError",
+    "ProcessSelectionError",
     "PyAmpliColError",
     "ReductionUnavailable",
+    "RequestFilterError",
+    "ResourceExhaustedError",
+    "SymbolTableError",
+    "SymbolTableForkError",
 )
 _REQUEST_EXPORTS = (
     "ModelSource",
@@ -282,6 +317,7 @@ _RESULT_EXPORTS = (
     "ExternalParticle",
     "GenerationPlan",
     "GenerationResult",
+    "GenerationStatistics",
     "HelicityConfiguration",
     "ModelParameter",
     "PhysicsReduction",
@@ -299,6 +335,7 @@ _SERVICE_EXPORTS = (
     "benchmark",
     "generate",
     "load",
+    "reserve_symbols",
 )
 _CONFIG_EXPORTS = (
     "BenchmarkConfig",

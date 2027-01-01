@@ -22,19 +22,19 @@ lhv = Parameter(name = 'lhv',
                  nature = 'internal',
                  type = 'real',
                  value = '1.0',
-                 texname = '\lambda_{HV}')
+                 texname = r'\lambda_{HV}')
 
 vep = Parameter(name = 'vep',
                 nature = 'internal',
                 type = 'real',
                 value = '0.0',
-                texname = '\eps')
+                texname = r'\eps')
 
 ep = Parameter(name = 'ep',
                nature = 'internal',
                type = 'real',
                value = '1e-10',
-               texname = '\ep')
+               texname = r'\ep')
 
 Ncol = Parameter(name = 'Ncol',
                  nature = 'internal',
@@ -72,7 +72,7 @@ epsUV = Parameter(name = 'epsUV',
                   nature = 'external',
                   type = 'real',
                   value = 1.0,
-                  texname = '\text{\eps_{UV}}',
+                  texname = '\text{\\eps_{UV}}',
                   lhablock = 'TECHNICAL',
                   lhacode = [ 1 ])
 
@@ -80,7 +80,7 @@ epsIR = Parameter(name = 'epsIR',
                   nature = 'external',
                   type = 'real',
                   value = 1.0,
-                  texname = '\text{\eps_{IR}}',
+                  texname = '\text{\\eps_{IR}}',
                   lhablock = 'TECHNICAL',
                   lhacode = [ 2 ])
 
@@ -377,7 +377,7 @@ GfRedefinitionChoice = Parameter(name = 'GfRedefinitionChoice',
                                  # A value equal to -1.0 means using re(m_x^2) (m_x being complex) in the gauge relation defining \alpha.
                                  # A value in between [-1.0,1.0] interpolates between the two behavior in a linear way
                                  value = 1.0,
-                                 texname = '\text{Gf\_redefinition\_choice}',
+                                 texname = '\text{Gf\\_redefinition\\_choice}',
                                  lhablock = 'TECHNICAL',
                                  lhacode = [ 4 ])
 
@@ -999,7 +999,7 @@ VectorGpUx2D1 = Parameter(name = 'VectorGpUx2D1',
 AxialGpUx2D1 = Parameter(name = 'AxialGpUx2D1',
               nature = 'internal',                        
               type = 'complex',
-              value = '((-1.)/2.)*complexconjugate(CKM11)*(yc+ydo)',
+              value = '((-1.)/2.)*complexconjugate(CKM21)*(yc+ydo)',
               texname = 'AxialGpUx2D1')
 
 VectorGpUx2D2 = Parameter(name = 'VectorGpUx2D2',
@@ -1107,7 +1107,7 @@ VectorGmDx1U2 = Parameter(name = 'VectorGmDx1U2',
 AxialGmDx1U2 = Parameter(name = 'AxialGmDx1U2',
               nature = 'internal',                        
               type = 'complex',
-              value = '(-1./2.)*CKM11*(yc+ydo)',
+              value = '(-1./2.)*CKM21*(yc+ydo)',
               texname = 'AxialGmDx1U2')
 
 VectorGmDx2U2 = Parameter(name = 'VectorGmDx2U2',

@@ -786,19 +786,29 @@ def test_public_colour_subset_selectors_are_the_tree_engines(
         assert [flow.id for flow in lc.request_flows(compiled, request, ())] == list(
             tree.physics.color_ids
         )
-    # A truncated plan (the tree engine's recurrence route refuses it, its
-    # plan keeps the reference sector and then enumerates up to the cap): the
-    # reference sector (1 3 2 4 5, folded with its reflection) and the first
-    # enumerated one (1 2 3 4 5 and its reflection).
+    # A truncated plan (the tree engine's recurrence route refuses it; the
+    # reference relabels the plan, so a cap of one keeps the reference sector
+    # alone): 1 3 2 4 5, folded with its reflection.
     assert chosen(
         "g g > g g g", max_color_sectors=1, reference_color_order=(1, 3, 2, 4, 5)
-    ).flows == ((1, 2, 3, 4, 5), (1, 3, 2, 4, 5), (1, 5, 4, 2, 3), (1, 5, 4, 3, 2))
+    ).flows == ((1, 3, 2, 4, 5), (1, 5, 4, 2, 3))
     assert chosen("u u~ > d d~ g", max_color_sectors=2).flows == (
         (2, 1, 3, 5, 4),
         (2, 5, 1, 3, 4),
     )
     with pytest.raises(GenerationError, match="did not materialize"):
         chosen("g g > g g g", selected_color_sector_ids=[99])
+    # A reference is an ordering of the coloured legs, as in the tree engine:
+    # a malformed one is a configuration error before any generation.
+    from pyamplicol.config import ConfigurationError
+
+    for word, problem in (
+        ((1, 2, 2, 4, 5), r"repeats the labels \[2\]"),
+        ((1, 2, 3, 4), r"leaves out the coloured legs \[5\]"),
+        ((1, 2, 3, 4, 5, 91), r"names labels \[91\]"),
+    ):
+        with pytest.raises(ConfigurationError, match=problem):
+            chosen("g g > g g g", reference_color_order=word, max_color_sectors=1)
     # Selected helicities name legs and helicities the process has (the
     # tree engine's source states), before any generation.
     with pytest.raises(GenerationError, match=r"legs \[9\] the process does not"):
@@ -1518,6 +1528,7 @@ def test_selections_are_masks_on_one_template(
     )
     pts, scales = _points(points, 2)
     hel = [h.id for h in runtime.physics.helicities]
+    zeros = {h.id for h in runtime.physics.helicities if h.structural_zero}
     flows = [a.id for a in runtime.physics.born_anchored_color_components]
     backend = runtime._backend._observable_runtime()
     observables = backend._observables
@@ -1622,9 +1633,23 @@ def test_selections_are_masks_on_one_template(
             counts = masked.columns.last_report["counts"]
             work = "dressing work (modelled complex MAC per lane)"
             if len(column.rows or ()) in range(1, len(hel)):
-                assert 0 < counts.get("live-row links", 0)
+                assert counts.get("live-row links", 0) > 0
                 assert counts["row-pruned families"] > 0, selection
-                assert counts[work] == oracle.last_report["counts"][work], selection
+                # Rows whose Born amplitude vanishes at every point (massless
+                # quarks) dress nothing: the work is the restriction of the
+                # structurally live chosen rows.
+                live = [h for h in selection.get("helicities", hel) if h not in zeros]
+                restriction = no.StoredColumns(
+                    observables,
+                    "resolved",
+                    selection=lc.column(
+                        *catalogue.resolve(live, selection.get("color_flows"))
+                    ),
+                )
+                restriction.evaluate(points_, scales_, **settings)
+                assert counts[work] == restriction.last_report["counts"][work], (
+                    selection
+                )
             else:
                 assert "live-row links" not in counts
     assert built["sets"] > 1  # the oracles' own column sets

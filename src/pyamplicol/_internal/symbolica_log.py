@@ -16,6 +16,16 @@ Two channels, each restricted to an explicit list of understood classes:
   a filter on its logger counts and drops the records of its known classes
   (``LOADER_CLASSES``) during the capture; any other record passes.
 
+A third channel needs no list: ``ufo_source_warnings(source)``, entered
+wherever pyAmpliCol imports or compiles a UFO model's Python, records the
+Python warnings attributed to a file of that model (for example the
+``SyntaxWarning: invalid escape sequence '\\l'`` Python >= 3.12 raises when it
+compiles a TeX name such as ``'\\lambda_{HV}'`` in a non-raw string) into the
+active capture as ``source="ufo-model"`` (``kind`` = the warning category,
+``message`` = ``file:line: text``), or, outside a capture, logs them at
+DEBUG on ``pyamplicol.models``; every other warning raised in the block is
+re-emitted unchanged after it, under the caller's filters.
+
 Known classes and why they are benign (each root-caused):
 
 - ``WARN symbolica::coefficient: Created infinity by raising 0 to the power
@@ -49,9 +59,14 @@ import re
 import select
 import sys
 import threading
+import warnings
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
+from pathlib import Path
+
+from pyamplicol._internal import threads
+from pyamplicol._internal.threads import start_auxiliary
 
 # Optional ANSI colour codes and the tracing timestamp before the level.
 _ANSI = re.compile(rb"\x1b\[[0-9;]*m")
@@ -84,6 +99,10 @@ class Captured:
     where: str
     events: dict[tuple[str, str], list[object]] = field(default_factory=dict)
     _lock: threading.Lock = field(default_factory=threading.Lock)
+    # Set once the capture's setup is decided: standard output redirected
+    # to the reader, or left as it was (no reader); overlapping callers
+    # enter their block only then.
+    _ready: threading.Event = field(default_factory=threading.Event)
 
     def add(self, source: str, kind: str, message: str) -> None:
         with self._lock:
@@ -195,31 +214,60 @@ def capture(where: str) -> Iterator[Captured]:
         if not nested:
             _ACTIVE.append(sink)
     if nested:
+        # Another caller (another thread) may still be setting the capture
+        # up: wait for its decision, bounded as the reader's start is, so
+        # that what this block writes is counted (or, without a reader,
+        # reaches standard output unchanged). The owner's own nested blocks
+        # find it decided.
+        sink._ready.wait(threads.START_SECONDS + 1.0)
         yield sink
         return
-    logger = logging.getLogger(LOADER_LOGGER)
-    logger.addFilter(_FILTER)
     redirected = None
     try:
+        # Inside the owner's try: a failure here (MemoryError in a process
+        # out of memory) still clears the sink below, so no later caller
+        # finds a stale capture and waits for its setup.
+        logging.getLogger(LOADER_LOGGER).addFilter(_FILTER)
         try:
             for stream in (sys.stdout, sys.stderr):
                 stream.flush()
             saved = os.dup(1)
-            read_fd, write_fd = os.pipe()
-            os.dup2(write_fd, 1)
-            os.close(write_fd)
+            try:
+                read_fd, write_fd = os.pipe()
+            except OSError:
+                os.close(saved)
+                raise
             done = threading.Event()
-            reader = threading.Thread(
-                target=_forward, args=(read_fd, saved, sink, done), daemon=True
+            # The reader starts while the original standard output is still
+            # installed: when it cannot start, nothing was redirected (no
+            # writer's output is lost, and the warning about it goes to the
+            # real standard output, never into a pipe nobody reads).
+            reader = start_auxiliary(
+                _forward,
+                name="pyamplicol-symbolica-log",
+                args=(read_fd, saved, sink, done),
             )
-            reader.start()
-            redirected = (saved, reader, done)
+            if reader is None:
+                for fd in (read_fd, write_fd, saved):
+                    with suppress(OSError):
+                        os.close(fd)
+            else:
+                # From here the reader owns read_fd and saved (it closes them
+                # at the end of the pipe, which closing write_fd brings).
+                try:
+                    os.dup2(write_fd, 1)
+                finally:
+                    os.close(write_fd)
+                redirected = (saved, reader, done)
         except (OSError, ValueError, AttributeError):
             # No file-descriptor level standard output (an embedded
             # interpreter): nothing is captured on this channel.
             redirected = None
+        finally:
+            sink._ready.set()
         yield sink
     finally:
+        sink._ready.set()
         if redirected is not None:
             saved, reader, done = redirected
             with suppress(OSError, ValueError, AttributeError):
@@ -230,9 +278,81 @@ def capture(where: str) -> Iterator[Captured]:
             # nothing more, and closes the descriptors when the pipe ends.
             reader.join(LINGER_SECONDS)
             done.set()
-        logger.removeFilter(_FILTER)
-        with _GUARD:
-            _ACTIVE.clear()
+        try:
+            logging.getLogger(LOADER_LOGGER).removeFilter(_FILTER)
+        finally:
+            with _GUARD:
+                _ACTIVE.clear()
+
+
+_MODEL_LOG = logging.getLogger("pyamplicol.models")
+
+
+def _inside(filename: object, root: Path, directory: bool) -> bool:
+    """Whether ``filename`` is a file of the model: inside its directory
+    ``root``, or ``root`` itself when the model source is one file."""
+
+    try:
+        path = Path(str(filename)).resolve()
+    except (OSError, RuntimeError, ValueError):
+        return False
+    return path.is_relative_to(root) if directory else path == root
+
+
+@contextmanager
+def ufo_source_warnings(source: os.PathLike[str] | str) -> Iterator[None]:
+    """Record the Python warnings attributed to a file of the UFO model
+    ``source`` (a directory: any file inside it; a single file: that file
+    only) raised while the block imports or compiles it, instead of printing
+    them (module docstring). Scoped: the block runs under
+    ``warnings.catch_warnings(record=True)`` with the caller's filters
+    unchanged (an ``error`` filter still raises); the warnings of other files
+    are re-emitted after the block, also when it raises. Each compile counts:
+    a model compiled twice (an import and a source check) reports each of its
+    warnings twice. ``catch_warnings`` swaps process-wide state, so model
+    loads are not meant to overlap in threads (they do not today)."""
+
+    path = Path(source).expanduser().resolve()
+    directory = path.is_dir()
+    recorded: list[warnings.WarningMessage] = []
+    try:
+        with warnings.catch_warnings(record=True) as caught:
+            try:
+                yield
+            finally:
+                recorded = list(caught)
+    finally:
+        # After the caller's filters are restored, also when the block
+        # raises: re-emitted warnings meet the caller's own filters.
+        _dispatch(recorded, path, directory)
+
+
+def _dispatch(
+    recorded: list[warnings.WarningMessage], path: Path, directory: bool
+) -> None:
+    with _GUARD:
+        sink = _ACTIVE[0] if _ACTIVE else None
+    name = path.name if directory else path.parent.name
+    for item in recorded:
+        if not _inside(item.filename, path, directory):
+            # Re-emitted at the original location. The original module's
+            # warning registry is not recorded by catch_warnings, so a
+            # 'default' / 'once' filter deduplicates against the module
+            # derived from the file name (warn_explicit's own default).
+            warnings.warn_explicit(
+                item.message,
+                item.category,
+                item.filename,
+                item.lineno,
+                source=item.source,
+            )
+            continue
+        kind = item.category.__name__
+        message = f"{Path(item.filename).name}:{item.lineno}: {item.message}"
+        if sink is not None:
+            sink.add("ufo-model", kind, message)
+        else:
+            _MODEL_LOG.debug("UFO model %s: %s: %s", name, kind, message)
 
 
 __all__ = [
@@ -242,4 +362,5 @@ __all__ = [
     "SYMBOLICA_CLASSES",
     "Captured",
     "capture",
+    "ufo_source_warnings",
 ]

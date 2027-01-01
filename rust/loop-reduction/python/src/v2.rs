@@ -76,7 +76,7 @@ pub(super) fn master_selection(value: &str) -> PyResult<PoleSelection> {
 /// `(propagators, shifts, masses_squared, scales_squared, s_matrix, coefficients)`
 /// of batches with equal row identities; see `runtime::FamilyGroup`.
 #[pyclass]
-struct V2Reducer(runtime::V2Reducer);
+struct V2Reducer(runtime::V2Reducer, Vec<(usize, usize, &'static str)>);
 
 #[pymethods]
 impl V2Reducer {
@@ -92,20 +92,38 @@ impl V2Reducer {
         cache_masters: bool,
         unchecked: bool,
     ) -> PyResult<Self> {
+        let _unlock = pyamplicol::unlock();
         let mut reducer =
             runtime::V2Reducer::new(arithmetic, precision, engine, cache_masters).map_err(error)?;
         reducer.set_unchecked(unchecked);
-        Ok(Self(reducer))
+        Ok(Self(reducer, Vec::new()))
     }
     #[getter]
     fn precision_bits(&self) -> u32 {
         self.0.precision_bits()
+    }
+    /// The point-level tracked-precision test of the lanes,
+    /// `(working bits, required tracked bits)`
+    /// (`runtime::V2Reducer::tracked_precision`), or None.
+    #[getter]
+    fn tracked_precision(&self) -> Option<(u32, u32)> {
+        self.0
+            .tracked_precision()
+            .map(|rule| (rule.working, rule.required))
+    }
+    /// The tracked-precision test of one point's direct batches of
+    /// [`Self::reduce`] (`runtime::V2Reducer::tracked_refusal`): the point's
+    /// failure text, or None.
+    fn tracked_refusal(&self, direct: Vec<PyRef<'_, ReductionBatch>>) -> Option<String> {
+        let _unlock = pyamplicol::unlock();
+        self.0.tracked_refusal(direct.iter().map(|batch| &batch.0))
     }
     #[getter]
     fn cached_masters(&self) -> usize {
         self.0.cached_masters()
     }
     fn clear_masters(&mut self) {
+        let _unlock = pyamplicol::unlock();
         self.0.clear_masters();
     }
     /// Per master family `{requests, hits, evaluated}` since the last call,
@@ -113,6 +131,7 @@ impl V2Reducer {
     fn take_master_statistics(
         &mut self,
     ) -> Option<BTreeMap<&'static str, BTreeMap<&'static str, u64>>> {
+        let _unlock = pyamplicol::unlock();
         self.0.take_master_statistics().map(|s: MasterStatistics| {
             MasterStatistics::FAMILY_NAMES
                 .iter()
@@ -134,6 +153,7 @@ impl V2Reducer {
     /// last call (inputs at its absolute thresholds; 0 for the generic
     /// engines).
     fn take_exact_lanes(&mut self) -> u64 {
+        let _unlock = pyamplicol::unlock();
         self.0.take_exact_lanes()
     }
     /// Returns `(direct, check)`: one `ReductionBatch` per group, and the
@@ -159,6 +179,7 @@ impl V2Reducer {
         keep_masters: bool,
         master_poles: &str,
     ) -> PyResult<(Vec<ReductionBatch>, Option<Vec<ReductionBatch>>)> {
+        let _unlock = pyamplicol::unlock();
         let poles = poles.map_or(Ok(Poles::All), |value| poles_option(&value))?;
         let masters = master_selection(master_poles)?;
         let groups = family_groups(&groups);
@@ -173,7 +194,7 @@ impl V2Reducer {
             masters,
         };
         let reducer = &mut self.0;
-        let output = py
+        let mut output = py
             .detach(|| {
                 if !keep_masters {
                     reducer.clear_masters();
@@ -181,7 +202,18 @@ impl V2Reducer {
                 reducer.reduce(&groups, options)
             })
             .map_err(error)?;
+        self.1 = std::mem::take(&mut output.uncertified);
         Ok(reduction_batches(output))
+    }
+    /// The lanes of the last [`Self::reduce`] served without accuracy
+    /// evidence (`runtime::V2Output::uncertified`: a lane that vanishes
+    /// within the resolution of its own terms, one outside NinjaRS's rescue
+    /// domain without refined kinematics), as `(group, row, reason)` in
+    /// either frame; empty when every served lane is certified. Taken: a
+    /// second call returns nothing until the next reduction.
+    fn take_uncertified(&mut self) -> Vec<(usize, usize, &'static str)> {
+        let _unlock = pyamplicol::unlock();
+        std::mem::take(&mut self.1)
     }
 }
 
@@ -331,6 +363,7 @@ impl V2TirReducer {
         acceptance_frame: Option<String>,
         unchecked: bool,
     ) -> PyResult<Self> {
+        let _unlock = pyamplicol::unlock();
         #[cfg(feature = "tir")]
         {
             let options = rusticol_loop_reduction::v2_tir::TirOptions {
@@ -366,7 +399,20 @@ impl V2TirReducer {
     }
     /// The (propagators, rank) plans built so far.
     fn plans(&self) -> Vec<(usize, usize)> {
+        let _unlock = pyamplicol::unlock();
         self.0.plans()
+    }
+    /// None: TIRust's lanes take no tracked-precision test
+    /// (`V2Reducer.tracked_precision`; `runtime::V2Backends`).
+    #[getter]
+    fn tracked_precision(&self) -> Option<(u32, u32)> {
+        None
+    }
+    /// None (`tracked_precision`).
+    fn tracked_refusal(&self, direct: Vec<PyRef<'_, ReductionBatch>>) -> Option<String> {
+        let _unlock = pyamplicol::unlock();
+        let _ = direct;
+        None
     }
     #[pyo3(signature = (groups, *, poles=None, check=false, reverse=true, rotation=1, shift=false, rescale=false))]
     #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -381,6 +427,7 @@ impl V2TirReducer {
         shift: bool,
         rescale: bool,
     ) -> PyResult<(Vec<ReductionBatch>, Option<Vec<ReductionBatch>>)> {
+        let _unlock = pyamplicol::unlock();
         let poles = poles.map_or(Ok(Poles::All), |value| poles_option(&value))?;
         let check = check.then_some(rusticol_core::loop_v2::retest::ReductionCheck {
             reverse,
@@ -415,6 +462,7 @@ impl V2SeedFourier {
         born_orbits: usize,
         loop_orbits: usize,
     ) -> PyResult<Self> {
+        let _unlock = pyamplicol::unlock();
         let kernels: Vec<Vec<_>> = kernels
             .into_iter()
             .map(|k| {
@@ -432,6 +480,7 @@ impl V2SeedFourier {
         self.0.group_order()
     }
     fn weights(&mut self, py: Python<'_>, input: &NativeBatch) -> PyResult<NativeBatch> {
+        let _unlock = pyamplicol::unlock();
         py.detach(|| self.0.weights(&input.0))
             .map(NativeBatch)
             .map_err(error)
@@ -442,6 +491,7 @@ impl V2SeedFourier {
 /// tensor numerator, in NinjaRS's storage order.
 #[pyfunction]
 fn v2_tensor_monomials(rank: usize) -> Vec<[u32; 4]> {
+    let _unlock = pyamplicol::unlock();
     rusticol_loop_reduction::runtime::tensor_monomials(rank)
 }
 

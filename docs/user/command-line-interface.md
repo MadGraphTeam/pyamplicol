@@ -1,1062 +1,537 @@
 ---
-title: "Command-Line Interface"
-nav_order: 5
-parent: "Configuration"
+title: Command line
+parent: Interfaces
+nav_order: 1
+description: "Run pyAmpliCol from the shell: run cards and overrides, the map of commands, and one worked example for each command."
 ---
 <!-- SPDX-License-Identifier: 0BSD -->
+# Command line
 
-# Command-Line Interface
+The `pyamplicol` command runs the whole workflow from the shell. It generates
+an artifact (the generated process directory) from a process request,
+inspects it, evaluates it on phase-space points, checks it and times it. The
+settings come from a run card, from options, or from both; the result is a
+table on the terminal or JSON for a script.
 
-The `pyamplicol` command covers the complete user workflow: inspect or compile a
-model, plan or generate process artifacts, inspect their physics axes, evaluate
-phase-space points, and profile the optimized runtime. The same schema also
-drives the typed [Python API](python-api.md).
-
-> [!TIP]
-> Start with the four-card walkthrough in [Quick Start](quick-start.md). This page
-> is a command map, not a requirement to configure every available switch.
+This page shows the workflow and one example per command. Every option is
+listed in [Command-line options](../reference/command-line.md), every run-card
+field in [Run card](configuration.md).
 
 ## Command map
 
-| Command | Purpose | Typical use |
-| --- | --- | --- |
-| `generate` | Plan or write a process artifact | `pyamplicol generate "d d~ > z g" artifacts/builtin_ddbar_to_zg --model built-in-sm` |
-| `evaluate` | Evaluate totals or resolved components | `pyamplicol evaluate artifacts/builtin_ddbar_to_zg --momenta point.json` |
-| `profile` | Calibrate and measure the optimized total path | `pyamplicol profile artifacts/builtin_ddbar_to_zg --target-runtime 1` |
-| `benchmark` | Compatibility alias for `profile` | Existing cards use `action = "benchmark"` |
-| `check` | Pole (Catani; loop-induced: finiteness) and Ward checks of a one-loop request, regenerated in memory | `pyamplicol check loop_gg_zgg_generate.toml` or `pyamplicol check artifacts/loop_gg_zgg` |
-| `inspect` | Show artifact and process metadata without running it | `pyamplicol inspect artifacts/builtin_ddbar_to_zg` |
-| `group-processes` | Find generated subprocesses with equal matrix elements | `pyamplicol group-processes artifacts/pp_jj` |
-| `model inspect` | Summarize a built-in, JSON, UFO, or compiled model | `pyamplicol model inspect models/json/sm/sm.json` |
-| `model compile` | Compile portable model IR or a prepared kernel bundle | See [Models and Processes](models-and-processes.md) |
-| `model processes` | Expand and inspect a process request without generating it | `pyamplicol model processes "p p > all all" --model built-in-sm` |
-| `config template` | Write the exhaustive schema-v1 TOML template | `pyamplicol config template run.toml` |
-| `config resolve` | Show requested and effective settings | `pyamplicol config resolve run.toml` |
-| `examples list` | List shipped card names, actions, and descriptions | `pyamplicol examples list` |
-| `examples copy` | Create an editable, self-contained example workspace | `pyamplicol examples copy ./pyamplicol-examples --force` |
-| `examples run` | Run one named packaged card in a private cache workspace | `pyamplicol examples run evaluate_total` |
-| `profiling-campaign copy` | Create a self-contained performance campaign | See [Profiling Campaigns](profiling-campaigns.md) |
-| `doctor` | Diagnose the installed runtime and SDK | `pyamplicol doctor` |
-| `self-test` | Run the installed-package smoke test | `pyamplicol self-test` |
+| Command | What it does | Guide |
+|---|---|---|
+| `generate` | generates an artifact, or plans one with `--dry-run` | [Processes](processes.md) |
+| `inspect` | shows an artifact and its processes without evaluating them | [Process artifacts and portability](artifacts-and-portability.md) |
+| `evaluate` | evaluates matrix elements at phase-space points | [Evaluating matrix elements](runtime-and-selectors.md) |
+| `profile` | times an artifact; for a one-loop artifact, also measures its accuracy | [Profiling](profiling-and-benchmarking.md) |
+| `benchmark` | another name for `profile` | |
+| `check` | checks the poles and the Ward identities of a one-loop request | [One-loop matrix elements](one-loop.md) |
+| `group-processes` | finds the subprocesses of an artifact with equal matrix elements | [Process grouping](process-grouping.md) |
+| `export-recurrence` | writes the recurrence programs of a leading-color artifact as JSON | [Recurrence export format](../reference/recurrence-export.md) |
+| `model inspect`, `model compile`, `model processes` | inspects or compiles a model; lists the processes of a request | [Models](models.md) |
+| `config template`, `config resolve` | writes the annotated run-card template; shows what a card resolves to | [Run card](configuration.md) |
+| `examples list`, `examples copy`, `examples run` | lists, copies or runs the shipped example cards | [Examples](examples-gallery.md) |
+| `profiling-campaign copy` | copies the profiling campaign into a folder | [Profiling campaigns](profiling-campaigns.md) |
+| `doctor`, `self-test` | diagnoses the installation; runs the installed-package self-test | [Troubleshooting](troubleshooting.md) |
+| `request-symbolica-trial-license`, `request-symbolica-hobbyist-license` | requests a Symbolica license | [Symbolica and licensing](symbolica-and-licensing.md) |
 
-License-request helpers are documented in
-[Symbolica and Licensing](symbolica-and-licensing.md).
-
-Run `pyamplicol COMMAND --help` for the options accepted by a command. For the
-model family, place `--help` after the second verb, for example
-`pyamplicol model compile --help`.
+`pyamplicol COMMAND --help` lists the options of a command. For a two-word
+command, put `--help` after the second word: `pyamplicol model compile --help`.
 
 ## Cards, direct options, and overrides
 
-There are three equivalent ways to supply configuration:
+A run card is a TOML file with the settings of a run, in the sections of
+[Run card](configuration.md). This card, `uu_gg.toml`, generates
+`u u~ > g g` in full color and says where `evaluate` finds the artifact and
+its points:
 
-1. a schema-v1 TOML card;
-2. dedicated command-line options;
-3. repeated `--set PATH=VALUE` overrides.
+```toml
+schema_version = 1
+action = "generate"
 
-Configuration precedence is:
+[model]
+source = "built-in-sm"
 
-```text
-defaults < TOML card < dedicated CLI options < repeated --set overrides
+[process]
+entries = [{ expression = "u u~ > g g" }]
+
+[color]
+accuracy = "full"
+
+[generation]
+output = "artifacts/uu_gg_full"
+
+[evaluation]
+artifact = "artifacts/uu_gg_full"
+momenta = "point.json"
 ```
 
-Any license or resource clamp is applied last and reported in the effective
-configuration. Unknown fields are errors rather than silently ignored.
+`pyamplicol CARD` runs the card's `action`:
 
-Run a card directly:
-
-```console
-pyamplicol generate_pp_zjj_from_ufo_sm.toml
+```sh
+pyamplicol uu_gg.toml
 ```
 
-Use an explicit action when the same card supplies shared settings:
+A setting can come from the defaults, the run card (given first or with
+`--card CARD`), the dedicated options (such as `--color-accuracy nlc`) and the
+`--set PATH=VALUE` overrides, in the order given; a later one wins. The
+annotations of a process written in MadGraph syntax and the command's own
+adjustments come last
+([Configuration precedence](configuration.md#configuration-precedence)).
 
-```console
-pyamplicol generate --card qq_z6g_recurrence_jit_o2.toml
-pyamplicol profile --card qq_z6g_recurrence_jit_o2.toml
+`--set` reaches every field of the run card by its path, so you change a
+card's setting without editing the card. `generate` refuses to overwrite an
+existing artifact; `generation.mode=replace` (or `--force`) replaces it:
+
+```sh
+pyamplicol uu_gg.toml --set generation.mode=replace --set color.accuracy=nlc
 ```
+
+An unknown field is an error, with the closest field name suggested.
+pyAmpliCol may lower a setting to what the host or the Symbolica license
+allows (for example the number of workers); `config resolve` shows the
+requested settings, the effective ones and every such adjustment, without
+running anything. `config template` writes the annotated template of every
+field (by default to `pyamplicol.toml`):
+
+```sh
+pyamplicol config resolve uu_gg.toml
+pyamplicol config template pyamplicol.toml
+```
+
+Relative paths in a run card are read from the card's folder, so a copied
+workspace keeps working. Relative paths on the command line (the artifact,
+`--momenta`, `--set` values, ...) are read from the working directory, with
+or without a card.
 
 ### One card, the action on the command line
 
-`pyamplicol CARD ACTION [options]` runs `ACTION` (`generate`, `check`,
-`evaluate`, `profile`, `inspect`) with `CARD` as its card: one card can carry
-the settings of every action, and the card's own `action` is what
-`pyamplicol CARD` alone runs. `--output DIR` names the artifact, relative to
-the working directory: the directory `generate` writes
-(`generation.output`) and the one `check`, `evaluate`, `profile` and
-`inspect` read (`evaluation.artifact`). Every other option is the action's
-own, for example `--process` (one or more process expressions, MG5_aMC syntax
-accepted, replacing the card's entries) and `--set PATH=VALUE`. The shipped
-master card `loop_generate.toml` is made for this
-([One-loop examples](../../examples/README.md#one-loop-examples)):
+`pyamplicol CARD ACTION` runs `ACTION` (`generate`, `check`, `evaluate`,
+`profile`, `inspect`) with the settings of `CARD`, so one card serves every
+step. `--output DIR`, relative to the working directory, names the artifact
+that `generate` writes and the other actions read. `--process` replaces the
+card's process entries. The shipped card `loop_generate.toml` is made for
+this:
 
-```console
-pyamplicol loop_generate.toml generate --process="u u~ > d d~ QCD^2<=4 QED^2<=6 [QCD QED]" --output=./my_loop_output
+```sh
+pyamplicol examples copy pyamplicol-examples
+cd pyamplicol-examples
+pyamplicol loop_generate.toml generate --process="g g > t t~ [QCD]" \
+  --output=./my_loop_output
 pyamplicol loop_generate.toml check    --output=./my_loop_output
 pyamplicol loop_generate.toml evaluate --output=./my_loop_output
 pyamplicol loop_generate.toml profile  --output=./my_loop_output
 ```
 
-It is the same as `pyamplicol ACTION --card CARD --set
-generation.output=DIR` (or `evaluation.artifact=DIR`); the forms
-`pyamplicol CARD`, `pyamplicol check CARD` and `pyamplicol ACTION --card CARD`
-are unchanged.
+`pyamplicol CARD ACTION --output DIR` is the same as
+`pyamplicol ACTION --card CARD --set generation.output=DIR` for `generate`
+(`evaluation.artifact=DIR` for the others). Options given after a card
+without an action go to the card's own action:
+`pyamplicol uu_gg.toml --force` regenerates.
 
 ### MG5_aMC process syntax
 
-A process expression (`--process`, a card's `process.entries`, or a string
-given to `pyamplicol.generate` / `Generator.plan` / `Generator.generate`) may
-be written as on an MG5_aMC `generate` line. The annotations are translated
-into the run-card settings that express them, in one place for all three
-entry points; the generation log names the translation (`INFO pyamplicol.cli:
-process 'u u~ > d d~ [QCD]' (MG5_aMC syntax) -> 'u u~ > d d~' with
-process.loop_coupling_orders = ["QCD"]`), `config resolve` shows it in the
-effective configuration, and the requested configuration keeps the
-expression as written.
+A process may be written as on a MadGraph `generate` line, on the command
+line, in a card or in Python. pyAmpliCol translates the annotations into the
+run-card settings that express them and prints the translation:
 
-| MG5_aMC | pyAmpliCol setting |
-| --- | --- |
-| `[QCD]`, `[virt=QCD]`, `[all=QCD]`, `[QCD QED]` | `process.loop_coupling_orders` (only the one-loop virtual is computed: `[QCD]` means the virtual) |
-| `[noborn=QCD]`, `[sqrvirt=QCD]` | `process.loop_coupling_orders` and `process.loop_induced = "only"` (loop-induced \|A_loop\|^2; processes with a Born are not served this way) |
-| `QED=2`, `QED<=2` | `process.max_coupling_orders` (Born amplitude orders) |
-| `QCD^2<=4`, `QED^2==6`, `QED^2>2` (also `<`, `>=`) | `process.squared_coupling_orders` ([sector selection](configuration.md#squared-order-sector-selection)) |
-| `/ z h` | `generation.particle_veto` |
-
-An amplitude- or squared-order constraint also sets
-`process.coupling_order_policy = "explicit"`, as MG5_aMC drops its WEIGHTED
-minimisation when coupling orders are named: every Born amplitude order within
-the limits is generated. The NLO bracket comes last; a trailing bracket is
-MG5_aMC's when it holds `=` or names coupling orders in MG5_aMC's upper-case
-spelling, otherwise it is an anonymous multiparticle (`u u~ > d [d g]`).
-Refused with the typed `madloop-syntax` error: `[real=QCD]` and
-`[LOonly=QCD]` (only the virtual is served), decay chains (`t t~, t > b w+`:
-request each decay as its own process), `$` / `$$` s-channel exclusions,
-`@N` tags and amplitude-level `==` / `>`. A translated setting that the card,
-an option or `--set` also states with another value is a typed error naming
-both (`ProcessSyntaxConflict`); several process entries must carry the same
-annotations, since the settings are run-wide. A plain `ProcessRequest` takes
-plain expressions and refuses MG5_aMC syntax with the translation it would
-have.
-
-Override one leaf without editing the card:
-
-```console
-pyamplicol generate_pp_zjj_from_ufo_sm.toml \
-  --set generation.workers=2 \
-  --set generation.mode=replace
+```text
+process   g g > t t~ [QCD]  ->  g g > t t~  (loop_coupling_orders QCD)
 ```
 
-`--set` is deliberately repeatable and order-sensitive. For commonly used
-fields, prefer the readable dedicated form—for example `--workers 2`,
-`--execution-mode eager`, or `--color-accuracy nlc`.
-
-For the complete field reference, see [Configuration](configuration.md) or create
-an annotated local template:
-
-```console
-pyamplicol config template pyamplicol.toml
-```
+[Processes](processes.md) gives the tree-level syntax and the coupling-order
+rules; [One-loop matrix elements](one-loop.md#madloop-process-syntax) the
+one-loop annotations and what is refused.
 
 ## Generate
 
-The shortest built-in-model command is:
+`generate` takes a process, an output directory and a model:
 
-```console
-pyamplicol generate "d d~ > z g" artifacts/builtin_ddbar_to_zg \
-  --model built-in-sm
+```sh
+pyamplicol generate "u u~ > g g" artifacts/uu_gg --model built-in-sm
 ```
 
-Useful generation options include:
-
-- `--process EXPRESSION` to add another request;
-- `--name NAME` to name a request;
-- `--multiparticle 'p=d,d~,g'` to define a multiparticle label;
-- `--flavor-scheme N` and `--max-quark-lines N` to constrain expansion;
-- `--flavor-blind` to generate one subprocess per flavour-relabelling class
-  (see [Group equivalent subprocesses](#group-equivalent-subprocesses));
-- `--analyze-process-groups {none,numerical}`, `--only-unit-multiplier`, and
-  `--[no-]consider-charge-conjugation` to search the generated subprocesses
-  for equal matrix elements;
-- `--color-accuracy {lc,nlc,full}`;
-- `--color-contraction {direct,symmetric-group-fft}`;
-- `--fft {trace,adjoint}` as a shorthand selecting symmetric-group FFT and its basis;
-- `--correlators FILE.json` to prepare named colour operators and allowed spin
-  replacements for the [Python and native correlated APIs](../correlators.md);
-- `--lc-flow-layout {topology-replay,all-flow-union}`;
-- `--execution-mode {recurrence,compiled,eager,on-the-fly}`;
-- `--backend {jit,asm,cpp}`;
-- `--workers auto|N`;
-- `--mode {error,append,replace}` or the `--force` shortcut for replacement;
-- `--no-emit-api-bundle` when standalone drivers are not wanted;
-- `--numerical-current-reuse` to search for certified numerical current
-  relations at generation time (off by default because the high-precision
-  probes are costly);
-- `--post-build-validation` for an optional immediate native total-versus-
-  resolved smoke after writing the artifact;
-- `--loop-induced-probes` to run the generation-time finiteness, Ward and
-  Goldstone probes of loop-induced processes (binary64, double-double where
-  a binary64 probe fails or is refused; off by default because the written
-  artifact does not depend on them; they validate a new or edited loop UFO,
-  see [Configuration](configuration.md)), and `--allow-failed-probes` to
-  store a process whose probe failed (it acts only with the probes on).
-
-Planning is non-writing:
-
-```console
-pyamplicol generate "p p > Z j j" artifacts/unused \
-  --model models/json/sm/sm.json \
-  --multiparticle 'p=d,d~,g' --multiparticle 'j=d,d~,g' \
-  --flavor-scheme 2 --max-quark-lines 2 \
-  --execution-mode compiled --dry-run
+```text
+...
+|    Generated Processes     |
+| name          | process    |
+| u_ubar_to_g_g | u u~ > g g |
 ```
 
-Adaptive `--fft adjoint` is the recommended starting point for exact FFT colour
-contraction. It selects certified DDM where valid and otherwise retains exact
-fundamental-chain or trace tensors. Select contracted colour and
-a supported execution lane (`recurrence` or `on-the-fly`) explicitly:
+The summary above this table lists the output, the processes, the files,
+the generation time with its phases, and the peak memory of the generation.
+The artifact keeps them, and `inspect` shows them later. The options you use
+most:
 
-```console
-pyamplicol generate "g g > g g g" artifacts/ggg_adjoint_fft \
-  --model built-in-sm --color-accuracy full \
-  --fft adjoint --execution-mode recurrence
+| Option | Sets |
+|---|---|
+| `--model SOURCE`, `--restriction NAME` | the model: `built-in-sm`, a shipped name, a JSON file or a UFO directory ([Models](models.md)) |
+| `--process EXPR`, `--name NAME`, `--multiparticle 'p=d,d~,g'` | more processes, their names, a multiparticle label |
+| `--flavor-scheme N`, `--max-quark-lines N` | which concrete processes a request expands to |
+| `--color-accuracy MODE` | the color treatment: `lc` (the default), `nlc`, `full`, `strict-lc`, `strict-nlc` ([Color](color.md)) |
+| `--execution-mode`, `--backend` | how the artifact evaluates ([Execution modes and backends](generation-modes-and-evaluators.md)) |
+| `--flavor-blind`, `--analyze-process-groups numerical` | grouping of equal subprocesses ([Process grouping](process-grouping.md)) |
+| `--correlators FILE` | spin and color correlations ([Spin and color correlations](correlations.md)) |
+| `--mode replace` or `--force`, `--workers N` | replacing an artifact; parallel generation |
+
+`--dry-run` plans a generation and writes nothing: it lists the concrete
+processes and the settings that would be used.
+
+```sh
+pyamplicol generate "p p > j j" artifacts/unused --model built-in-sm \
+  --flavor-scheme 4 --dry-run
 ```
 
-Use `--execution-mode on-the-fly` for the compact OTF counterpart. The same
-option works for quark processes, using their existing fundamental chains:
-
-```console
-pyamplicol generate "d d~ > z g g" artifacts/quark_zgg_fft \
-  --model built-in-sm --color-accuracy full \
-  --fft adjoint --execution-mode recurrence
-```
-
-For a certified `n`-gluon tree, DDM fixes two gluon anchors and retains
-`(n-2)!` orderings instead of `(n-1)!`. Certified single-insertion HEFT also
-uses DDM: see `examples/builtin_sm_heft.toml`, which explicitly sets `HIG = 1`.
-Other interactions retain their exact trace representation; multi-quark-line
-processes retain fundamental-chain products, not a JO primitive basis.
-The saved `fft_basis_selection` states the requested and actual basis and the
-selection reason. `--fft trace` forces the original representation.
-Both requests preserve `full` or `nlc` accuracy; forced adjoint FFT rejects correlations.
-In the benchmarked pure-gluon family the adjoint basis was faster than trace
-for six or more external gluons (3.9x per sample and 4x faster generation at
-ten gluons); at lower multiplicity the two are comparable, so compare warmed
-evaluation and setup costs for other workloads.
-`--color-contraction symmetric-group-fft` remains valid and defaults to adjoint.
-Without an explicit contraction flag, NLC/full recurrence and on-the-fly
-generation automatically try adaptive adjoint FFT and fall back to direct if
-the FFT plan is unsupported. LC, compiled/eager, and correlated generation
-remain direct/trace. Use `--color-contraction direct` to opt out.
-Do not combine `--fft` and `--color-contraction`; use either spelling. Card
-settings are overridden by dedicated flags, then by ordered `--set` options
-as usual.
-
-For the dedicated direct/FFT/reference scaling scan, see
-[FullColor FFT Profiling](fullcolor-fft-profiling.md).
-
-`--dry-run` performs the operation exposed as `Generator.plan()`. It creates no
-artifact, output directory, or compiled-model cache entry. A raw UFO or JSON
-source must already have a reusable compiled-model cache entry, or be compiled
-explicitly, because planning never compiles trusted model input as a side
-effect. A one-loop dry run runs the request-model preparations and so fills the
-one-loop preparation cache (unless it is off), preparing a later generation
-ahead.
-
-See [Generation Modes and Evaluators](generation-modes-and-evaluators.md) before
-combining execution modes and prepared-model backends.
-
-### Correlated Born quantities
-
-The [Born Correlations guide](../correlators.md#json-and-command-line) gives the
-declaration format and complete runtime examples:
-
-```console
-pyamplicol generate 'g g > g g' artifacts/gg_correlated \
-  --model built-in-sm --color-accuracy full --correlators correlators.json
-```
-
-`--correlators` is a generation option, separate from the ordinary TOML colour
-settings. `--color-accuracy lc|nlc|full` selects the correlated approximation
-(the ordinary default is LC). Complete amplitudes are generated in all cases;
-direct contraction and generic compiled execution are selected, with those
-adjustments recorded in the effective configuration. Partial
-helicity/colour generation, append, and `--dry-run` are not supported on this
-path. Numerical spin-vector setting and correlated evaluation use
-`Runtime.set_spin_correlation_vectors(...)` and
-`Runtime.evaluate_correlated(...)` or `Runtime.evaluate_correlated_many(...)`
-in Python, or the corresponding [native SDK calls](native-apis.md#correlated-born-evaluations),
-not the CLI `evaluate` command.
+Planning never compiles a model: a UFO or JSON model must be in the model
+cache already, or compiled first with `model compile`. A one-loop dry run
+prepares the model for the one-loop request and fills the one-loop
+preparation cache, so the generation that follows starts faster.
 
 ## Inspect and select a process
 
-List an artifact's stable process IDs and coverage:
+`inspect` shows an artifact without evaluating it: its identity, the
+generation's time and memory, and one row per process with its color
+accuracy, helicities and coverage.
 
-```console
-pyamplicol inspect artifacts/pp_zjj
+```sh
+pyamplicol inspect artifacts/uu_gg
 ```
 
-Focus on one public process ordering:
+For this artifact the process row reads `u_ubar_to_g_g`, `u u~ > g g`, `lc`,
+16 helicities of which 4 are evaluated, 2 color outputs, complete coverage.
 
-```console
-pyamplicol inspect artifacts/pp_zjj --process 'd d~ > g z g'
-```
-
-The selector may be a stable process ID, an explicit alias ID, an exact stored
-expression, or a unique side-preserving permutation of one. See
-[Process Selection and Permutations](process-selection-and-permutations.md) for
-the ordering contract.
-
-Inspection does not execute evaluator state. Human output uses compact colored
-tables; machine output is available with `--json`.
-
-The `Process groups` section shows the artifact's
-[process-group map](process-grouping.md): an overview row, then one table of
-groups, each representative in bold followed by its members. Colours mark
-`generated` (green) and `routed` (cyan) members, `C` (magenta), factors other
-than 1 and warnings (yellow), and the basis of each relation. For example, for
-`p p > j j j j` generated with `--flavor-blind --analyze-process-groups
-numerical` (abridged):
-
-```text
-Process groups
-
-+--------+--------------+-----------+--------+------------+-------------+------------------+-----------+----------+
-| groups | subprocesses | generated | routed | conjugated | factor != 1 | bases            | analyses  | warnings |
-+--------+--------------+-----------+--------+------------+-------------+------------------+-----------+----------+
-|     23 |          486 |        23 |    463 |        140 |           0 | flavor-blind 463 | numerical |        0 |
-+--------+--------------+-----------+--------+------------+-------------+------------------+-----------+----------+
-
-+--------------------+---------------------------------------------------------------------------------------------+
-| representative     | members                                                                                     |
-+--------------------+---------------------------------------------------------------------------------------------+
-| d d > d d d d~     |  4 routed    u u > u u u u~      s s > s s s s~      c c > c c c c~      b b > b b b b~     |
-| p_p_to_j_j_j_j_1   |  5 routed C  d~ d~ > d d~ d~ d~  u~ u~ > u u~ u~ u~  s~ s~ > s s~ s~ s~  c~ c~ > c c~ c~ c~ |
-| 10 subprocesses    |              b~ b~ > b b~ b~ b~                                                             |
-+--------------------+---------------------------------------------------------------------------------------------+
-...
-+--------------------+---------------------------------------------------------------------------------------------+
-
-routed: not generated, evaluated through its representative; C: charge-conjugated relation
-compact view of 486 subprocesses; IDs and leg permutations: --json; one group row by row: --process REPRESENTATIVE
-numerical analysis: 3 points, tolerance 1e-09
-```
-
-`routed` members are not generated and are evaluated through their
-representative; `C` marks a charge-conjugated relation. A map with at most 80
-subprocesses is listed one member per row, with its process ID, role, and
-basis, plus a factor column when a factor differs from 1, a `C` column when a
-relation is conjugated, a permutation column when a leg permutation is not the
-identity, and a `note` column with `[n]` references to the warnings printed
-below the table. Larger maps list each group's members as a grid of process
-strings, one block per relation; subprocesses alone in their group are listed
-as `ungrouped`. When every process is its own group, the section is the single
-line `Process groups: none; each of the N processes is its own group`. With
-`--process`, only the selected process's group is shown, so `--process
-REPRESENTATIVE` lists a large group member by member. A routed member has no
-runtime process of its own: without `--full-physics`, selecting it stops with
-an error that names its representative. `--json` reports the
-complete map under `process_groups`: `stored`, `analyses`, and per group the
-`representative_id`, `representative`, and `members` (`id`, `process`, `pdgs`,
-`initial_count`, `factor` as a fraction string, `permutation`, `conjugated`,
-`basis`, `generated`, `warning`).
-
-`--process MEMBER --full-physics` on a grouped process adds a `Process Group`
-table, and a `process_group` object to the JSON. For a member, it gives the
-representative, factor, conjugation and the leg permutation from the
-representative to the requested leg order; for a representative, the size of
-its group, and that permutation when the requested leg order is not the stored
-one:
-
-```text
-+-----------------------------------------------------------------------------------------+
-|                                      Process Group                                      |
-+----------------+------------------------------------------------------------------------+
-| field          | value                                                                  |
-+----------------+------------------------------------------------------------------------+
-| role           | routed member: not generated, evaluated through the representative     |
-| representative | p_p_to_j_j_j_j_52  d u~ > d d d~ u~                                    |
-| factor         | 1                                                                      |
-| conjugated     | yes (C)                                                                |
-| permutation    | p = [1 0 4 5 3 2]: representative leg r takes the momentum of leg p[r] |
-| basis          | flavor-blind                                                           |
-| group          | 40 subprocesses: 1 generated, 39 routed, 20 conjugated                 |
-+----------------+------------------------------------------------------------------------+
-```
+`--process` selects one process by its stable ID, an alias ID or its
+expression as stored. `--full-physics` loads the runtime and lists every
+helicity and color component, which can be very large at high multiplicity;
+it also accepts a process with its legs permuted within each side and a
+member of a process group. `--json` writes the same content as JSON.
 
 ## Group equivalent subprocesses
 
-Every artifact records in `process-groups.json` which subprocesses share one
-matrix element, up to a rational factor and a leg permutation. By default each
-generated subprocess is its own group.
+Many subprocesses of a multi-jet request share one matrix element up to a
+relabeling of flavors. `--flavor-blind` generates one representative per
+class and records the others as its members, which are evaluated through it:
 
-`generate --flavor-blind` assumes that subprocesses related by a relabelling of
-flavours with equal spin, colour, mass, and width (and, unless
-`--no-consider-charge-conjugation`, by charge conjugation) are equal. Only one
-representative per class is generated; the others are recorded as its members
-and exported to UMAMI through the representative's runtime. The assumption is
-not verified: a warning names the members whose relabelling is not a symmetry
-of the model couplings, for example electroweak couplings of different quark
-flavours.
-
-Generation logs the outcome of this pre-grouping before any representative is
-generated:
-
-```text
-INFO pyamplicol.generation: Flavor-blind grouping: 486 subprocesses -> 23 generated representatives; 463 routed members (140 by charge conjugation); 0 relabelling warnings
+```sh
+pyamplicol generate "p p > j j" artifacts/pp_jj --model built-in-sm \
+  --flavor-scheme 4 --flavor-blind
 ```
 
-The summary table printed at the end has a `process grouping` row, coloured
-like the `inspect` display, read from the written `process-groups.json`
-(abridged):
+The summary's `process grouping` row reads
+`65 subprocesses -> 9 groups: 9 generated, 56 routed`, with
+`56 flavor-blind relations (14 charge-conjugated); 0 warnings`. A member is
+selected like any process; it has no validation point of its own, so give it
+points (`point.json` is the point of [Evaluate](#evaluate)):
 
-```text
-| processes              | 23 requests                                                                              |
-| process grouping       | 486 subprocesses -> 23 groups: 23 generated, 463 routed                                  |
-|                        | 463 flavor-blind relations (140 charge-conjugated); 0 warnings                           |
-|                        | numerical analysis: 3 points, tolerance 1e-09                                            |
+```sh
+pyamplicol evaluate artifacts/pp_jj --process "u u > u u" --momenta point.json
 ```
 
-Its first line counts the subprocesses, groups, and generated and routed
-subprocesses; the second, the relations by basis, those that are
-charge-conjugated or have a factor other than 1, and the relabelling warnings;
-the last ones, each recorded numerical analysis. The `Generated Processes`
-table gains a `group` column: the size of each representative's group, or
-`member of REPRESENTATIVE` for a member generated in its own right, followed by
-its factor when it is not 1 and `C` when the relation is conjugated, as in
-`member of d_dbar_to_a_a (x16)`. When
-every subprocess is its own group, the column is omitted, and so is the row
-unless an analysis was recorded; the row then reads `no relation found; each of
-the N processes is its own group`.
+The flavor-blind assumption is not verified; a warning names the members
+whose relabeling is not a symmetry of the model's couplings. `group-processes`
+searches an existing artifact numerically for further relations and updates
+its group map in place:
 
-The numerical analysis compares generated subprocesses with equal external
-particle types at three random phase-space points and merges those whose
-resolved components agree up to one common rational factor:
-
-```console
-pyamplicol generate "p p > j j" artifacts/pp_jj --analyze-process-groups numerical
-pyamplicol group-processes artifacts/pp_jj --only-unit-multiplier
+```sh
+pyamplicol group-processes artifacts/pp_jj
 ```
 
-`group-processes` runs the numerical analysis (its default) on an existing
-artifact and rewrites `process-groups.json` in place; the artifact ID and the
-UMAMI export are unchanged. `--only-unit-multiplier` accepts only relations
-with factor 1. Subprocesses generated with a selected helicity or colour subset
-are never grouped numerically. [Process Grouping](process-grouping.md)
-describes the relations, the warnings and the file format in full.
+[Process grouping](process-grouping.md) explains the relations, the warnings
+and the group map, and how `inspect` displays it.
 
 ## Evaluate
 
-Evaluate a momenta file with optional parameter updates:
+`evaluate` reads points from a JSON file: a list of phase-space points, each
+a list of `[E, px, py, pz]` per particle in GeV, incoming particles first, in
+the order of the process. This `point.json` holds one point at
+$$\sqrt{s} = 1$$ TeV:
 
-```console
-pyamplicol evaluate artifacts/pp_zjj \
-  --process 'd d~ > g z g' \
-  --model-parameters data/model_parameters.json \
-  --momenta data/pp_zjj_momenta.json
+```json
+[[[500, 0, 0, 500], [500, 0, 0, -500], [500, 300, 0, 400], [500, -300, 0, -400]]]
 ```
 
-Request all physical components rather than only the optimized sum:
-
-```console
-pyamplicol evaluate artifacts/pp_zjj \
-  --process 'd d~ > g z g' \
-  --momenta data/pp_zjj_momenta.json \
-  --resolved
+```sh
+pyamplicol evaluate artifacts/uu_gg --momenta point.json
 ```
 
-Split recurrence totals by squared coupling order with `--orders`; the JSON
-output carries `values` `[point][order]`, the unchanged `total`, the squared
-`orders` with their contributing amplitude-order pairs, and
-`amplitude_orders`:
-
-```console
-pyamplicol evaluate artifacts/pp_zjj \
-  --process 'd d~ > g z g' \
-  --momenta data/pp_zjj_momenta.json \
-  --orders
+```text
+|       Summed Evaluation        |
+| point |         matrix element |
+|     0 | +1.232055300241981e+01 |
 ```
 
-Global selectors may be repeated:
+The same call takes these options, explained in
+[Evaluating matrix elements](runtime-and-selectors.md):
 
-```console
-pyamplicol evaluate artifacts/pp_zjj \
-  --process p_p_to_z_j_j_3 \
-  --helicity 'h:-1,+1,-1,+1,+1' \
-  --color-flow 1 \
-  --momenta data/pp_zjj_momenta.json
-```
+| Option | Returns |
+|---|---|
+| `--resolved` | the value per helicity and per color flow (LC) or color component |
+| `--orders` | the value split by squared coupling order |
+| `--helicity 'h:-1,+1,-1,+1'`, `--color-flow N` | the sum over the selected helicities and color flows only; flows are selected at LC only |
+| `--process EXPR` | the named process of an artifact with several |
+| `--model-parameters FILE` | the value with model parameters changed |
+| `--json` | the result as JSON on standard output |
 
-`--color-flow` accepts either a stable flow ID or the one-based ordinal shown
-by `inspect`. Flow selection is LC-only; NLC and full-color artifacts expose a
-contracted color output and accept helicity selection only. More examples are
-in [Runtime and Selectors](runtime-and-selectors.md).
+`--color-flow` takes a stable flow ID or the one-based number that `inspect`
+shows; `--color-flow 2` gives `+1.217030235604883e+01` at this point.
 
 ### Evaluate without a momenta file
 
-Without `--momenta` (`evaluation.momenta`), `evaluate` and `profile` draw flat
-phase-space points (RAMBO, the product's flat generator) set by
-`[evaluation.phase_space]`: `points` points (default 2), point i from seed
-`seed + i` (default seed 1), at the centre-of-mass energy `sqrt_s` of a 2 -> n
-scattering (default: the energy of the artifact's own validation point, so
-any process the artifact holds is above threshold). A 1 -> n decay is drawn in
-the rest frame of the decaying particle, a 2 -> 1 process at its single point
-(its energy is fixed by the masses). The external masses are those of the
-artifact's validation point (massless and massive legs alike; nothing is read
-from the model). A virtual evaluation then takes mu_r^2 = s per point unless
-`evaluation.mu_r2` is set:
+Without `--momenta` (or `evaluation.momenta`), `evaluate`, `profile` and
+`check` draw flat phase-space points: uniform in Lorentz-invariant phase
+space, beams along the $$z$$ axis, with RAMBO on diet
+([arXiv:1308.2922](https://arxiv.org/abs/1308.2922)). The table
+`[evaluation.phase_space]` sets them:
 
-```console
-pyamplicol evaluate artifacts/loop_generate \
-  --set evaluation.phase_space.points=4 --set evaluation.phase_space.sqrt_s=2000
+| Field | Default | Meaning |
+|---|---|---|
+| `points` | `2` | number of points; point $$i$$ is drawn from `seed` plus $$i$$, reproducibly |
+| `seed` | `1` | the seed of the first point |
+| `sqrt_s` | see below | the collision energy of a $$2 \to n$$ process |
+
+The default energy is the larger of 1000 and the final-state threshold
+(the sum of the final-state masses) plus 100, in the model's mass unit
+(GeV for the shipped models), for massless beams; for massive beams it is
+twice the larger of the initial and final thresholds. A decay is drawn in the rest frame of the decaying particle.
+The masses are those of the loaded artifact, with `--model-parameters`
+applied. A one-loop evaluation takes $$\mu_R^2 = s$$ per point unless
+`--mu-r2` or `evaluation.mu_r2` is given.
+
+```sh
+pyamplicol evaluate artifacts/uu_gg --set evaluation.phase_space.points=3 \
+  --set evaluation.phase_space.sqrt_s=2000
 ```
 
-`check` draws its own points (`[check] points`, `seed`, `sqrt_s`).
+`--pt-min PT` and `--delta-r-min DR` add cuts, by rejection. They apply to
+the massless final-state partons, photons and charged leptons: each needs a
+transverse momentum above `PT`, each pair a distance
+$$\Delta R = \sqrt{\Delta\eta^2 + \Delta\phi^2}$$ above `DR`. Massive legs and
+neutrinos are not cut. A point that passes is the same with and without the
+cuts. A point gets at most `cut_attempts` tries (default 100000) before the
+run stops with an error; a `PT` the energy cannot reach is refused at once,
+and a decay refuses cuts.
 
-### Saved virtual artifacts
+### Evaluate a one-loop artifact
 
-The artifact selects the virtual execution lane; loading it does not require
-repeating its loop coupling orders. Supply the renormalization scale squared:
+A one-loop artifact needs the squared renormalization scale $$\mu_R^2$$,
+given as exact text with `--mu-r2`, or one value per point with
+`--mu-r2-file`. Here `tt_point.json` holds the same 1 TeV point for top
+quarks of mass 173 GeV:
 
-```console
-pyamplicol evaluate artifacts/virtual --process gg --momenta points.json \
-  --mu-r2 1000000 --arithmetic double --r2-strategy model --json
+```json
+[[[500.0, 0, 0, 500.0], [500.0, 0, 0, -500.0],
+  [500.0, 281.47035367867784, 0, 375.2938049049038],
+  [500.0, -281.47035367867784, 0, -375.2938049049038]]]
 ```
 
-`--arithmetic` accepts `double`, `double-double` (DoubleFloat) or `arbitrary`.
-For arbitrary precision, add `--precision 70`, for example. These choices apply
-before model parameters are bound. Without an explicit arithmetic choice, the
-existing precision convention applies: 16 digits selects double; other requested
-precisions select arbitrary precision. DoubleFloat is always selected explicitly.
+```sh
+pyamplicol generate "g g > t t~ [QCD]" artifacts/gg_tt_loop --model loop_sm \
+  --restriction no_widths
+pyamplicol evaluate artifacts/gg_tt_loop --momenta tt_point.json --mu-r2 1000000
+```
 
-`--loop-reduction {auto,ninjars,tirust}` selects the reduction backend for the
-evaluation, overriding the artifact's default (`generate --loop-reduction`
-records that default): `auto` takes TIRust for a loop-induced and NinjaRS for
-a Born-interfered process, falling back to NinjaRS with the reason recorded
-where TIRust cannot serve the call; on TIRust a point it refuses or fails is
-evaluated again on NinjaRS (the per-point fallback, recorded in that point's
-lane diagnostic), and in double-double and arbitrary precision each point it
-serves is guarded by a rotation re-test in the evaluation's
-arithmetic: a point whose estimate exceeds the target (never below 1e-5)
-fails with the reason (the estimate is in the lane's `reduction` record,
-`guard_estimate`; [Python API](python-api.md), "Near-planar NinjaRS
-hazard"); a binary64 fallback point is served unguarded; `ninjars` and `tirust` request one backend
-without a fallback or guard (`tirust` serves every arithmetic; `ninjars`
-without stability checks was exposed to that hazard until NinjaRS's
-conditioning bound, 71eddb15); an explicit backend that cannot serve the call is refused.
-`--reduction-target X` sets TIRust's target accuracy (the relative accuracy
-of each point's result, default 1e-5; it sets the calibrated acceptance of
-TIRust's checked method choice and, never below 1e-5, is the fallback
-guard's threshold).
-`--kinematics-improvement VARIANT` (`z-shift`, `rescaling`, `projection` or `off`; default
-`z-shift`, MadLoop's `ImprovePSPoint = 2` with its fallback to 1, finished by
-the projection where MadLoop leaves the point inexact) and
-`--[no-]kinematics-improvement-binary64` (default off) set the improvement
-of the input points to exact conservation and on-shell externals before a
-double-double or arbitrary-precision evaluation (binary64 only with the
-switch); the JSON output's lane diagnostics carry the per-point record
-(`kinematics`; [Configuration](configuration.md#kinematics-improvement-of-the-input-points)).
-Both are `evaluate`, `profile` and `check` flags (for `check`, below) and
-the run card's `[evaluation] kinematics_improvement` /
-`kinematics_improvement_binary64`; an unknown variant is refused with the
-native policy's one refusal text when the configuration resolves.
-`--reduction-unchecked` (default off) reduces without the backends' own
-acceptance and refusal checks: TIRust's gates and method choice select the
-method without re-checking its values, plain Passarino-Veltman at gate 0
-serves what they refuse, NinjaRS runs with zero stability thresholds (its
-box mu-expansion's conditioning bound stays active); only points without a
-finite value or refused by that bound still fail, `auto` keeps its backend choice and
-its fallback acts on those only. It is a timing and benchmark mode with no
-accuracy certificate (the measured accuracy per process: [Python
-API](python-api.md), "Unchecked reductions"). The JSON output's lane diagnostics name the requested and
-effective backends, the reason, the fallback, the target and the unchecked
-setting. A
-loop-induced artifact (`contribution: "loop-induced"` in the JSON, empty
-`born_values`) takes `--poles all` or `none` only.
+```text
+|                Born contributions                |
+| point | Born squared order | Born                |
+| 0     | QCD^4              | +2.1999075333190716 |
+...
+```
 
-Use `--mu-r2-file scales.json` for one positive scale squared per point, instead
-of `--mu-r2`. A scale file such as `[1000000, "900000.0000000000000000001"]`
-accepts JSON numbers or strings. Virtual momenta, parameter and scale files
-preserve decimal digits before native arithmetic conversion. Parameter pairs
-`[real, imaginary]` also preserve their exact inputs.
-
-Human output lists every Born and virtual squared coupling order and all three
-coefficients, with contributing Born–loop pairs and per-point diagnostics. JSON
-adds explicit `epsilon_powers: [0, -1, -2]`, coefficient names and shape metadata;
-high-precision values are decimal strings. Neither format silently sums orders
-or divides by the Born result. A successful lane can still report
-`accuracy_established: false`.
-
-`--orders` splits a virtual evaluation by squared coupling order: one
-evaluation (`Runtime.evaluate_orders`, a `VirtualOrderEvaluation` view), every
-sector's Laurent coefficients and every Born order apart as above, followed
-by a separately titled table of the explicit sums over the orders (JSON:
-`evaluation`, `orders`, `born_orders`, `sum_orders`, `sum_born_orders`). The
-sums are named and printed apart; nothing is summed silently.
-
-The precision-rescue options (`--stability-higher`,
-`--stability-relative-tolerance`, `--stability-absolute-tolerance`,
-`--verify-successful`, card section `[evaluation.stability]`) were removed with
-the legacy loop engine, the only one that served them; naming one is refused
-with the reason. v2 evaluations return stability estimates
-(`--stability-rotations`, `--stability-reduction-direction`,
-`--stability-rescaled`) and leave escalating `--arithmetic` to the caller.
-
-`--on-failure best-effort` is the default (since 1.0.3): a point that no
-configured alternative accepts (the reduction backend's own acceptance
-checks, `auto`'s per-point fallback, the last rescue level) is returned with
-its best available value, the unchecked reduction's, its refusal and its
-uncertainty, status `best-effort` (never a success; yellow in the status
-column of the evaluation diagnostics), and a point without any value as an
-unavailable row. Nothing is printed per point: the human tables end with one
-dim summary line (`N captured warning(s) (...); see --json /
-result.warnings`), and `--json` carries `statuses` and `warnings` (per kind:
-source, kind, first message, count, where, point indices; each lane's
-`reduction.best_effort` record holds `refusal`, `uncertainty`, `source`,
-`backend_deviation` and `gram_conditioning`). `--on-failure return` preserves successful
-points and returns an unavailable whole-point row for each numerical failure
-(no best-effort evaluation): `null` in JSON, with its failure diagnostics.
-`--on-failure raise` (the default before 1.0.3) stops at the first such
-point. `generate` and `check` return the known, benign dependency log
-events they trigger (see the release notes) in their result's `warnings`,
-shown as the same one dim line, instead of printing them. An actual zero remains a
-numerical zero. A scale at which a counterterm coupling is not finite in the
-chosen arithmetic (e.g. `1e-400` in binary64) is such a failure of its own
-points. Malformed inputs (a non-positive `--mu-r2`) and unsupported
-capabilities remain errors for the whole call. Both inclusive and `--resolved`
-evaluation use this option; resolved axes follow the artifact's retained
-layout. It requires virtual evaluation and is rejected on other commands,
-including `profile`; configuration inspection can still display it.
-
-Only strategies and observables present in the artifact may be selected.
+The next table, `Born-loop interference`, gives the virtual correction of
+the squared order `QCD^6` as its three Laurent coefficients: the finite part
+`+0.7171999700928999`, the single pole `-0.5676332035131346` and the double
+pole `-0.24788932005716266`. Every Born and every virtual squared order has
+its own row; nothing is summed or divided by the Born
+([One-loop matrix elements](one-loop.md#what-a-result-contains)). Without
+stability checks the accuracy of a value is not estimated (`accuracy
+established: no` in the diagnostics table); the checks, the arithmetic, the
+reduction backend and the threads are options of `evaluate`
+([Command-line options](../reference/command-line.md#evaluate)), explained on
+[Numerical stability](one-loop-stability.md). They can also come from a
+runtime-options file, a run card with only an `[evaluation]` table, given
+with `--card` ([Run card](configuration.md#runtime-options)).
 
 ### Correlated requests
 
-Supply a JSON object of labelled numerical requests to evaluate colour and spin
-correlations together over the entire point batch:
+An artifact generated with `--correlators` evaluates named spin and color
+correlations from a request file. With the artifact `gg_correlated_cli`, the
+point file `points.json` and the request file `requests.json` of
+[Spin and color correlations](correlations.md#several-correlations-and-points-at-once):
 
-```console
-pyamplicol evaluate artifacts/virtual --momenta points.json --mu-r2 1000000 \
-  --correlated-requests requests.json --on-failure return --json
+```sh
+pyamplicol evaluate artifacts/gg_correlated_cli --momenta points.json \
+  --correlated-requests requests.json
 ```
 
-```json
-{
-  "physical": {"color_correlation": "born", "spin_vectors": {}},
-  "joint": {
-    "color_correlation": "born",
-    "spin_vectors": {
-      "3": ["0", ["0.8", "-0.16"], "0", ["-0.6", "0.12"]],
-      "4": ["0", "0", ["1", "0.2"], "0"]
-    }
-  }
-}
-```
-
-Request labels become output keys. `color_correlation` defaults to `born`; use
-stored colour-history IDs for other operators. The supplied vector-leg set must
-be a class declared in the artifact. Leg keys use public one-based labels, and
-each value is a four-vector or one four-vector per point. Components may be
-exact real numbers, strings, or `[real, imaginary]` pairs. Vectors are used
-literally, without normalization or projection. Unknown fields, duplicate JSON
-keys and colliding leg spellings such as `"3"` and `"03"` are errors.
-
-Missing or null `spin_vectors` inherits the runtime's default; a fresh CLI
-runtime has no replacement sources. `{}` explicitly selects physical helicities.
-One entry requests one observable; multiple entries use the existing grouped
-runtime call, preserving each label and its independent failure mask. Human
-output prints each result under its label; virtual JSON retains every coupling
-order, Laurent coefficient and diagnostic, including unavailable rows.
-
-Tree artifacts use the same request file, without virtual scales, R2, stability
-or partial-return options. Their correlated API defaults to arbitrary precision;
-`--arithmetic double-double` selects its existing DoubleFloat path. `--precision`
-and `--helicity` follow the underlying correlated API. Virtual requests inherit
-the arithmetic and stability policy selected at load time.
-
-`--resolved` and `--color-flow` cannot be combined with correlated requests:
-the grouped API returns contracted observables. Generation-time `--correlators`
-declares capabilities; evaluation-time `--correlated-requests` supplies numerical
-values and selects among those capabilities.
+On a tree-level artifact, a correlated request also takes `--arithmetic`
+(`arbitrary` or `double-double`).
 
 ## Profile
 
-The profiler measures the same optimized total path as `Runtime.evaluate()`:
+`profile` times the evaluation of an artifact. For a tree-level artifact it
+calibrates repetitions to a time budget and reports the time per point with
+its uncertainty:
 
-```console
-pyamplicol profile artifacts/pp_zjj \
-  --process 'd d~ > g z g' \
-  --momenta data/pp_zjj_momenta.json \
-  --target-runtime 1.0 \
-  --batch-size 128 \
-  --color-flow 1 \
-  --precision 16
+```sh
+pyamplicol profile artifacts/uu_gg --target-runtime 1
 ```
 
-It calibrates repetitions, keeps at least the requested independent sample
-count, and reports uncertainty. `Ctrl-C` during sampling preserves completed
-blocks and prints a result marked partial. See
-[Profiling and Benchmarking](profiling-and-benchmarking.md) for metric meanings
-and selector-aware profiling. If both profile selector axes are omitted, the
-stored LC layout supplies a deterministic optimized selector; explicit
-non-hot shapes are retained and produce at most one pre-loop warning per
-loaded process.
+For a one-loop artifact it times both reduction backends side by side, each
+on one core, the cost one Monte Carlo worker pays. `--stability` measures
+instead how many digits are correct in binary64, against a re-run in
+double-double:
 
-A one-loop (v2 virtual) artifact is profiled on **both reduction backends
-side by side** (TIRust and NinjaRS, the process type's default first: TIRust
-for a loop-induced process, NinjaRS for a Born-interfered one);
-`--loop-reduction tirust|ninjars` profiles that backend only (`auto`: the
-default backend alone, with its per-point fallback). A backend that refuses
-the process is shown as refused with its typed reason; the command still
-succeeds. What is measured:
-
-| Flags | Measures |
-| --- | --- |
-| neither | the runtime (as `--runtime`) |
-| `--runtime` | time per point and per stage of each backend |
-| `--stability` | the stable-digit statistics of each backend |
-| `--runtime --stability` | both |
-
-```console
-pyamplicol profile artifacts/loop_gg_zgg                      # runtime, both backends
-pyamplicol profile --card loop_gg_zgg_profile.toml --stability
-pyamplicol loop_gg_zgg_profile.toml --stability               # the same (the card's action)
-pyamplicol loop_generate.toml profile --output=./my_loop_output --runtime --stability  # the master card
-pyamplicol profile artifacts/loop_uux_ttxgg --runtime --stability \
-  --stability-points 200 --seed 7 --sqrt-s 2000 --loop-reduction tirust
+```sh
+pyamplicol profile artifacts/gg_tt_loop
+pyamplicol profile artifacts/gg_tt_loop --stability --stability-points 32 --n-core 4
 ```
 
-Both parts use the flat phase-space points of
-[`[evaluation.phase_space]`](#evaluate-without-a-momenta-file) (RAMBO, the
-product's flat generator: beams along +-z in the centre-of-mass frame, the
-external masses of the artifact's validation point; point i from seed + i;
-`--seed` and `--sqrt-s` set `evaluation.phase_space.seed` and `sqrt_s`)
-unless `--momenta` gives the timed points.
-
-**Runtime.** `--minimum-samples` calls of one batch of `--batch-size` points
-(the flat points repeated when `--momenta` is absent) are timed per backend
-after `--warmup-runs` warm-up calls in the default setup, which the table
-header names: binary64, finite part only, the checked reduction (the
-backends' own acceptance checks; `--reduction-unchecked` profiles the
-unchecked timing mode, no accuracy certificate), no stability checks and no
-rescue; the default backend runs as `auto` (its per-point NinjaRS fallback
-included, as a user gets it). The first table gives each backend's time per
-point (median call, fastest and slowest), the ratio to the fastest
-(highlighted; "only one served" when the other backend served no point), the
-timed points per effective backend ("lanes") and the failed points; a backend
-that failed every timed point shows its time as "failing" and is not
-compared, and the reasons of failed points are listed under the table. The
-second table gives the time per point in each stage group (trees: the native
-trees and counterterm kets; dressing: seeds, factors and dressing of a
-Born-interfered process, the dressing of a loop-induced one; scatter;
-reduction; rest: every other stage and the untimed remainder), read from the
-native executor's always-on stage reports of the same timed calls, with each
-backend's share (and a bar per group) and the ratio between the two backends.
-`--mu-r2` sets the scale (default: per point the squared invariant mass of
-its initial state).
-
-**Stability.** Over N flat points (`benchmark.stability_points` /
-`--stability-points`, drawn with `evaluation.phase_space`'s seed and energy),
-each backend evaluates every point in pure binary64 with the default rotation
-test (one default rotation, what `evaluation.stability_checks` gives by
-default; `evaluation.stability_checks` replaces it when set; the rescue's own
-check set, a fixed Euler rotation plus the rescaled-reduction check, is
-stronger and is not what is measured here) and again in double-double on the
-same backend, the reference. Following the measure of MadLoop
-(arXiv:1103.0621, sect. 3.4) and MadGraph5_aMC@NLO (arXiv:1405.0301, "Checks,
-stability, and recovery of numerically-unstable integral reductions"), the
-number of stable digits of a value v against a reference r is
--log10(|v - r| / |r|), read on the finite part of the total (the sum over the
-squared-order sectors; the poles are not computed) and capped to binary64's
-range [0, 15.95]:
-
-- **true digits**: the binary64 value against the double-double re-run;
-- **estimated digits**: the binary64 call's own stability estimate (its
-  absolute finite-part errors summed over the sectors, over |total|).
-
-**Refused and failed points are part of the distribution.** A point the
-backend's own checks refuse in binary64 is measured with its best-effort
-value (the unchecked reduction's, what the default `on_failure` returns,
-status best-effort; since 1.0.3) at its true digits, its estimate being the
-call's checks' estimate of that value; it is never accepted, so it always
-counts as flagged. A point with no binary64 value at all ("no value") counts
-0 true digits (the worst end of the ranking) and has no estimate. A point with a binary64 value whose
-double-double reference failed has an unknown truth and is left out (shown as
-"no ref."). The measured points (N in what follows) are all others.
-
-The measured points are sorted by true digits from worst to best. At the
-percentiles 1 per mil, 1 %, 10 % and 50 % the table shows the true digits of
-the point of rank floor(p N) (1-based; the 50 % row is the median, the lower
-middle point for an even N), and over the class of points of rank
-floor(p' N) < rank <= floor(p N) (p' the previous percentile, 0 for the
-first) the point count (with its failed points), the min, median and max of
-|estimated - true| and the median of estimated - true (positive: the
-estimate is optimistic), both over the class's points with an estimate. At
-small N a class can be empty (`-`; the table prints the N a populated class
-needs: 1000 measured points for the 1 per mil class, 2 for the median).
-
-A second table compares the default checks with the truth, per backend: the
-measured points, those served best-effort / without a value in binary64, the points flagged unstable
-(estimate above the default target 1e-5, per sector, the metric the rescue
-reads, or a binary64 failure, which the result reports and so detects), the
-flagged points that are truly inaccurate (true relative error above the
-target, or no binary64 value) and the truly inaccurate points not flagged
-("missed"). No rescue runs: the statistics are those of pure binary64; the
-double-double re-run is the reference only. When a backend served points
-best-effort, a third table shows how accurate those values and their
-uncertainties are: per backend the number of best-effort points, their true
-digits (min / median / max), the median digits of their uncertainty, the
-median |uncertainty - true| digits and how many uncertainties cover the
-true error (true relative error within the uncertainty). The uncertainty is
-the best-effort record's (`VirtualBestEffort.uncertainty`: the card's checks
-together with the recommended checks, a rotation and the rescaled
-reduction-direction check), not the card's own estimate shown in the first
-table. Digits are coloured red below the
-target's digits (5 for 1e-5), yellow in the lower half of the margin between
-the target's digits and binary64's 15.95 (a display convention) and green
-above. The footnotes under the tables state these definitions; every table
-fits a 100-column terminal and the footnotes wrap to the terminal width.
-
-Colours follow `--color auto|always|never`; `--json` carries every number
-uncoloured (`loop_profile.LoopProfileReport`: `runtime` per backend with its
-`benchmarking.VirtualProfileResult` profile (`seconds_per_point`, `low`,
-`high`, `stages`, `reduction`, `unchecked`, `batch`, `samples`,
-`failed_points`, `failure_reasons`), `ratio`, `requested` and `refusal`;
-`stability` per backend with the per-point `true_digits` and
-`estimated_digits` of the measured points, `per_point` (every flat point's
-`index`, `status` measured / binary64-failed / reference-failed, digits and
-failure `reason`), the `percentiles` rows, the flag counts and the failures;
-`stability_setup`).
-
-Changed since 1.0.3: `pyamplicol profile --json` of a loop artifact is a
-`LoopProfileReport` (one entry per backend under `runtime`), also with
-`--loop-reduction`; 1.0.3 printed one `VirtualProfileResult`, which is now
-`runtime[i].profile`. From Python, `pyamplicol.loop_profile.profile_loop(
-artifact, config)` returns the same report; `BenchmarkRunner` /
-`benchmark()` keep profiling one backend (`VirtualProfileResult`).
+`Ctrl-C` stops a profile and prints what was measured so far.
+[Profiling](profiling-and-benchmarking.md) explains the time budgets and how
+to read the tables; [Numerical stability](one-loop-stability.md) the
+stability run.
 
 ## Check
 
-`pyamplicol check` runs the pole and Ward checks of a one-loop request:
+`check` tests a one-loop request: the poles against Catani's prediction
+(for a loop-induced process, that the poles vanish), the Ward identities of
+external gluons and photons, and, for a loop-induced process with an external
+massive vector boson, its Goldstone identity. It takes a run card or an artifact and regenerates the processes in
+memory, so it costs about one generation:
 
-```console
-pyamplicol check loop_gg_zgg_generate.toml              # a run card's request
-pyamplicol check artifacts/loop_gg_zgg --points 4 --json  # an artifact's request
-pyamplicol loop_gg_zgg_check.toml                      # action = "check"
+```sh
+pyamplicol check artifacts/gg_tt_loop --points 2
 ```
 
-The target is a run card (its process entries as its generation would make
-them) or an artifact directory: every process its manifest stores (`id` and
-expression, `artifact.json`), regenerated with the configuration its
-`config/effective.toml` records, from the model the artifact stores. The
-prepared model must be the stored one (its manifest record: name, source
-kind, content hash and restriction) and the regenerated processes exactly the
-stored ones, else `check` refuses the artifact before generating anything
-(exit 2). An artifact generated from a UFO directory records only the
-directory's name; name the model with `--model SOURCE` (`check.model`, a
-source as `model.source` takes it; it must still be the stored model).
-Every process is **regenerated in memory** through the generation
-service (nothing is written; one model preparation shared by the process
-and its probe slices, the persistent preparation cache serving it as at
-generation): the request on the model's full tree kernels,
-with every width zeroed outside the complex-mass scheme (a fixed width in a
-tree propagator breaks the identities; the complex-mass scheme is gauge
-invariant and keeps its widths), as the generation-time probes do. Checks run
-at `--points N` (default 3, `check.points`) seeded phase-space points
-(`--seed S`, default `generation.validation.seed`) of the generation's
-validation convention (decays at rest; scatterings in the centre-of-mass
-frame at sqrt(s) = max(1000, final threshold + 100) for massless beams,
-twice the larger threshold for massive ones; `--sqrt-s E`, `check.sqrt_s`,
-sets a scattering's energy in the model's mass unit, above its threshold),
-lifted to exact momentum conservation, at mu_R^2 = the squared invariant mass
-of the initial state, on NinjaRS at every carrier:
+```text
+...
+check PASSED (exit code 0)
+```
 
-| Check | Born-interfered | Loop-induced | Criterion |
-| --- | --- | --- | --- |
-| poles | every squared-order sector's 1/eps and 1/eps^2 against Catani's operator of the requested corrections (QCD; QED where requested), formed natively | the finiteness probe: the amplitude's poles against the row term floor S_k(h) (the pre-cancellation scale) | binary64 with the recommended checks: \|pole - Catani\| <= 10 E + 1e-12 \|Catani\|; double-double: 1e-12 relative; finiteness: within 10 x its own estimate |
-| ward | epsilon_j -> c p_j / p_j^0 on every external gluon and photon, c = 1 and i, Born and virtual parts (`ward.ward_row`) | epsilon_j -> p_j / E_j on one leg of every gluon and photon species, amplitude level | binary64: \|V\| <= max(1e-12 S, E) and \|V\| <= 10 E with E <= 1e-9 S (scope); double-double: 1e-25 S; Born 1e-12 / 1e-24; probes: 10 x their estimate |
-| goldstone | not applicable (the probe is amplitude-level) | k.A(V) = eta M_V A(G) on one leg of every massive-vector species with a Goldstone partner, in 't Hooft-Feynman gauge | within 10 x its estimate |
-
-`--precision auto` (default) runs binary64 first and double-double only for a
-row whose binary64 run fails, is refused or is out of its criterion's scope
-(a pole row whose relative estimate exceeds the default target accuracy
-1e-5 or that carries no estimate; a Ward row with E above 1e-9 of the
-physical scale or without an estimate); `double` or `double-double` runs one
-carrier alone, and there a row out of its carrier's scope reads "not run"
-(exit 3), never a failure or a pass. When binary64 evaluated a point and
-the double-double run is refused, the rows binary64 left undecided keep its
-verdict and say that double-double was refused. In `auto`, a row
-double-double fails while its residual is within 10 x double-double's own
-estimate (asked for only then: the recommended checks for poles, the
-reduction-direction check for Ward) has run out of digits: only such rows,
-at their points, are re-run in **arbitrary precision** at the digit count
-derived from the shortfall, d = ceil(32.0 + log10(10 E / B)) for an
-estimate E and a bound B (32.0: double-double's decimal digits, 1 +
-log10(0.5 / 2^-104); the largest over the point's rows; `--arbitrary-digits N`,
-`check.arbitrary_digits`, sets it), the point lifted again at those digits,
-and judged by their double-double criterion (no new bound; the row shows
-carrier `arbitrary`, its digits and the double-double numbers); a
-double-double residual far above its own estimate stays a failure. A row
-still undecided there, or undecided at an explicit carrier, reads
-"undecided" with both carriers' numbers and counts as a failure (exit 1).
-The loop-induced probes' criterion is their own estimate, so they never
-take this rung. Each double-double and arbitrary-precision rung (and the
-binary64 one under `--kinematics-improvement-binary64`) first improves its
-lifted point per `--kinematics-improvement` (`evaluation.
-kinematics_improvement`, default `z-shift`) in its own carrier, exactly as
-`evaluate` does; `check` lifts its points onto exact conservation along the
-beam axis at twice the rung's digits already, so this moves them by about
-the rung's rounding, and
-each row records it (`CheckRow.kinematics`: the producing variant, `exact` or
-`not-improved`). The Ward rows of a request whose loop corrections include an
-electroweak one (any correction other than the model's strong one) and with
-an on-shell zero-width external massive quark (a top or a massive b, quark or
-antiquark) read "not applicable" and are not evaluated: the Ward identity of
-the asymmetric check is not guaranteed with electroweak corrections there;
-Ward rows are not split by squared-order sector, so that request's QCD-loop
-sectors are not Ward-checked either. A sector Catani's operators
-do not predict (a QCD correction of a process with photon-exchange Borns,
-...) is listed as "no prediction" with its reason; a sector they predict
-that got no pole row at a point reads "not run" (exit 3: an applicable
-check did not run); a check that does not apply (no
-external gluon or photon, no massive vector, a unitary-gauge request) reads
-"not applicable" with the reason; a Goldstone side the engine refuses reads
-"not run". None of these is a pass.
-
-Every row names the check, its subject (sector and pole, leg and factor),
-the point, the carrier that decided, `ratio` (the measured value over its
-bound: <= 1 passes), the deviation and E over the row's scale where formed
-(`dev / scale`, `E / scale`: a binary64 pole row's pre-cancellation scale S;
-a double-double pole row's |Catani|, its criterion being relative; a
-Born-interfered Ward row's physical scale; a probe's row term floor
-S_k(h)), the fallback's reason and the verdict. The exit code is 0 iff
-every applicable check passed, 1 on any failure, and 3 when a process had
-nothing to check (or an applicable check did not run); an "undecided" row
-counts as a failure (1). `--json` returns the
-`CheckReport` (`source`, `source_kind`, `points`, `seed`, `precision`,
-`carriers`, `regeneration`, `seconds`, `exit_code`, and per process `process`,
-`expression`, `contribution`, `widths`, `zeroed_widths`, `reduction`,
-`status`, `seconds` and `rows` with the fields above and `digits`, the
-arbitrary-precision carrier's digit count); `carriers` ends with `arbitrary`
-under `auto`; `source` names the run card or artifact checked. Python:
-`pyamplicol.api.check(target, points=..., seed=..., precision=..., model=...,
-sqrt_s=..., arbitrary_digits=...)`.
-
-Cost: one probe-slice generation per process (about the generation's own
-cost: the request-model preparation included) plus a few evaluations per
-point; the generation-time probes (`generation.loop_induced_probes`, off by
-default) are the same loop-induced checks at one point during generation.
+Every row of the table shows the residue, the scale it is compared with and
+the verdict. The exit code is 0 when every process passes, 1 when one fails,
+4 when one is inconclusive and 3 when a process had nothing to check.
+[One-loop matrix elements](one-loop.md) explains the checks and their rule.
 
 ## Models
 
-Inspect a trusted UFO directory without generating a process:
+`model inspect` summarizes a model; `model processes` lists the concrete
+processes of a request without generating; `model compile` writes a model as
+portable model IR, or as a prepared model with compiled kernels when the
+output ends with `.pyamplicol-model`:
 
-```console
+```sh
 pyamplicol model inspect models/ufo/sm
-```
-
-Compile portable model IR:
-
-```console
+pyamplicol model processes "p p > z j" --model built-in-sm --flavor-scheme 4
 pyamplicol model compile models/ufo/sm models/sm.pyAmplicol-model.json
+pyamplicol model compile models/json/sm/sm.json \
+  models/sm-jit-o2.pyamplicol-model --backend jit --jit-optimization-level 2
+pyamplicol generate "u u~ > g g" artifacts/uu_gg_prepared \
+  --model models/sm-jit-o2.pyamplicol-model
 ```
 
-Prepare a reusable JIT-O2 kernel bundle for eager or recurrence execution:
-
-```console
-pyamplicol model compile \
-  models/json/sm/sm.json models/ufo-sm-jit-o2.pyamplicol-model \
-  --backend jit --jit-optimization-level 2
-```
-
-Enumerate a broad request without writing a process artifact:
-
-```console
-pyamplicol model processes "p p > all all" \
-  --model built-in-sm --flavor-scheme 1 --max-quark-lines 0
-```
-
-The distinction between portable model IR and prepared kernel bundles is
-explained in [Models and Processes](models-and-processes.md).
-
-The model caches are controlled by `--model-cache` / `--no-model-cache`,
-`--model-cache-dir DIR` and, for one-loop generation, `--loop-preparation-cache`
-/ `--no-loop-preparation-cache` (the persistent cache of the lowered model
-programs, on by default, `[model] loop_preparation_cache`; also off with
-`--no-model-cache` or `PYAMPLICOL_LOOP_PREPARATION_CACHE=0`). See
-[Model caches and the one-loop preparation cache](configuration.md#model-caches-and-the-one-loop-preparation-cache).
+The model paths are those of an examples workspace (`examples copy`). An IR
+output whose name ends neither with `.pyAmplicol-model.json` nor with
+`.compiled-model.json`, in any letter case, gets `.pyAmplicol-model.json`
+appended. [Models](models.md) explains the two forms, the model
+caches and their options.
 
 ## Examples and installed workspaces
 
-List the available names before running one:
+The shipped example cards run from a copy or in place:
 
-```console
+```sh
 pyamplicol examples list
-pyamplicol examples run generate_pp_zjj_from_ufo_sm
-```
-
-The list uses a colored table on a terminal. Add `--json` for stable,
-uncolored machine-readable output.
-
-`examples run` accepts the stem of a shipped `.toml` card. `all_options` is a
-reference template, not a runnable example. Unknown names fail with the full
-available-name list.
-
-For an editable and inspectable workspace, copying is usually clearer:
-
-```console
 pyamplicol examples copy ./pyamplicol-examples --force
-cd pyamplicol-examples
-pyamplicol generate_pp_zjj_from_ufo_sm.toml
+pyamplicol examples run builtin_sm_lc
 ```
 
-See [Examples Gallery](examples-gallery.md) for the complete card inventory and
-recommended sequences.
+`examples copy` writes every card with its data and models into a folder you
+can edit. `examples run NAME` runs one card in a workspace in your user cache
+(the environment variable `PYAMPLICOL_EXAMPLE_CACHE` chooses another); a
+second run of a generation card is refused unless you add
+`--set generation.mode=replace`. `all_options` is the template, not an
+example to run. [Examples](examples-gallery.md) describes every card.
 
 ## Output, color, progress, and logging
 
-The common presentation options are:
+Every command prints tables on standard output and short notice lines
+(`process`, `model`, `output`, ...) on standard error. `--json` writes a
+stable, uncolored JSON document to standard output instead; progress and
+diagnostics stay on standard error, so a pipe receives clean data:
 
-| Option | Values | Meaning |
-| --- | --- | --- |
-| `--json` | flag | Emit stable machine-readable stdout instead of the human-facing table |
-| `--color` | `auto`, `always`, `never` | Detect a terminal, force ANSI color, or disable it |
-| `--progress` | `auto`, `tty`, `log`, `off` | Select live bars, rate-limited log progress, or silence |
-| `--log-level` | `debug`, `info`, `warning`, `error` | Control diagnostic verbosity |
-
-JSON mode keeps stdout machine-readable; progress and diagnostics use stderr.
-This makes pipelines predictable:
-
-```console
-pyamplicol inspect artifacts/pp_zjj --json > artifact.json
+```sh
+pyamplicol inspect artifacts/uu_gg --json > artifact.json
 ```
 
-Use `--color always` only when the consumer understands ANSI escapes. The
-default `auto` mode produces colored terminal tables and plain redirected
-output.
+| Option | Values | Effect |
+|---|---|---|
+| `--json` | flag | JSON on standard output |
+| `--color` | `auto`, `always`, `never` | colored tables on a terminal, always or never |
+| `--progress` | `auto`, `tty`, `log`, `off` | a live display, one line per event, or nothing |
+| `--log-level` | `debug`, `info`, `warning`, `error` | logger records shown (default `warning`) |
+| `--fields-description-help` | flag | after the tables, a plain description of every table and column |
+
+Known warnings of dependencies are collected, not printed: one line says how
+many there are, and `--json` lists them. `Ctrl-C` stops a command without a
+traceback, with exit code 130. An interrupted `profile` prints what it has
+measured; an interrupted `evaluate` with the live display prints the points
+it has evaluated; an interrupted `generate` writes nothing, since an artifact
+appears only when it is complete. An error ends a command with exit code 2
+([Exit codes](../reference/command-line.md#exit-codes)).
 
 ## Diagnostics
 
-Start with the two installed-package checks:
+`doctor` diagnoses the installation (Python, model assets, the native
+libraries, the Symbolica license, the compilers); `self-test` also evaluates
+shipped tree-level and one-loop processes and compares them with stored
+values. Both end with exit code 1 when a check fails.
 
-```console
+```sh
 pyamplicol doctor
 pyamplicol self-test
+pyamplicol config resolve uu_gg.toml --json > config.json
 ```
 
-Then inspect the relevant artifact and effective configuration:
+With the `inspect --json` and `config resolve --json` output, you have what a
+bug report needs ([Troubleshooting](troubleshooting.md),
+[Support](support.md)).
 
-```console
-pyamplicol inspect artifacts/pp_zjj --json > inspect.json
-pyamplicol config resolve run.toml --json > config.json
+## Export recurrence programs
+
+`export-recurrence` writes the recurrence programs of a leading-color
+artifact to one JSON file, for runners outside pyAmpliCol:
+
+```sh
+pyamplicol export-recurrence artifacts/uu_gg -o recurrence.json
+pyamplicol export-recurrence artifacts/uu_gg -o recurrence.json \
+  --color-flow flow:2,4,3,1 --reference-points point.json --indent 2
 ```
 
-For common failures and the information to include in a bug report, see
-[Troubleshooting](troubleshooting.md) and [Release and Support](release-and-support.md).
+By default it exports every process, alias, group member and color flow;
+`--process` and `--color-flow` select some, `--model-parameters` changes
+parameters first, and `--reference-points` adds binary64 reference values.
+An artifact at NLC or full color is refused. The format is on
+[Recurrence export format](../reference/recurrence-export.md).
 
-## Next steps
+## Limits
 
-- [Configuration](configuration.md)
-- [Models and Processes](models-and-processes.md)
-- [Generation Modes and Evaluators](generation-modes-and-evaluators.md)
-- [Runtime and Selectors](runtime-and-selectors.md)
-- [Native APIs](native-apis.md)
+- An artifact or a prepared model whose format numbers differ from those of
+  the installed pyAmpliCol is refused: generate or compile it again
+  ([Process artifacts and portability](artifacts-and-portability.md)).
+- `--correlators` does not combine with `--dry-run`; `--resolved` and
+  `--color-flow` do not combine with `--correlated-requests`.
+- The one-loop options of `evaluate` (`--mu-r2`, `--poles`,
+  `--loop-reduction`, `--threads`, the stability checks, ...) are refused on a
+  tree-level artifact, and so is `--arithmetic` except with
+  `--correlated-requests`; a tree-level evaluation chooses its precision with
+  `--precision`.
+- `export-recurrence` serves leading-color artifacts only.
+
+## See also
+
+- [Command-line options](../reference/command-line.md): every command and option.
+- [Run card](configuration.md): every setting, with its option.
+- [Python](python-api.md): the same workflow from Python.
+- [Examples](examples-gallery.md): the shipped cards.

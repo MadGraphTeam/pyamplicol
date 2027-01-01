@@ -28,6 +28,11 @@ from pyamplicol.config import (
 from pyamplicol.config.models import ON_FAILURE
 
 from .licensing import LicenseKind, LicenseRequestInvocation
+from .recurrence_export import (
+    RecurrenceExportInvocation,
+    add_export_options,
+    parse_export_recurrence,
+)
 from .utilities import UtilityInvocation, parse_utility
 
 _LICENSE_ACTIONS: dict[str, LicenseKind] = {
@@ -115,6 +120,8 @@ class CliInvocation:
     dry_run: bool = False
     full_physics: bool = False
     correlators: Path | None = None
+    # --fields-description-help: describe the tables after them.
+    fields_help: bool = False
 
     def __post_init__(self) -> None:
         frozen = _freeze(self.dedicated)
@@ -169,6 +176,16 @@ def _common_parent(*, include_card: bool = True) -> argparse.ArgumentParser:
         action="store_true",
         default=argparse.SUPPRESS,
         help="Emit machine-readable JSON instead of human-facing tables.",
+    )
+    parser.add_argument(
+        "--fields-description-help",
+        dest="_fields_help",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help=(
+            "after the tables, describe each table and its columns in plain "
+            "words (the command runs as usual)"
+        ),
     )
     parser.add_argument(
         "--color",
@@ -767,6 +784,19 @@ def _add_evaluation_options(
         ),
     )
     parser.add_argument(
+        "--stability-floor-weight",
+        dest="evaluation.stability_checks.floor_weight",
+        type=float,
+        default=argparse.SUPPRESS,
+        metavar="WEIGHT",
+        help=(
+            "v2 virtual loop-induced estimates: the weight of the rounding "
+            "floor's first-order term (1: calibrated coverage, 0: the checks "
+            "alone); default by the highest-point loop: 1 up to pentagons, "
+            "2^-6 hexagons, 2^-12 heptagons and above"
+        ),
+    )
+    parser.add_argument(
         "--verify-successful",
         dest="evaluation.stability.verify_successful",
         action=argparse.BooleanOptionalAction,
@@ -784,6 +814,12 @@ def _add_evaluation_options(
         dest="evaluation.precision",
         type=int,
         default=argparse.SUPPRESS,
+        metavar="DIGITS",
+        help=(
+            "decimal digits (default: the carrier's, 16 for binary64; with "
+            "--arithmetic arbitrary on a virtual artifact the default "
+            "arbitrary-precision digits, 500)"
+        ),
     )
     parser.add_argument(
         "--arithmetic",
@@ -831,16 +867,7 @@ def _add_evaluation_options(
             "'tirust' request one backend, without a fallback"
         ),
     )
-    parser.add_argument(
-        "--reduction-target",
-        dest="evaluation.reduction_target",
-        type=float,
-        default=argparse.SUPPRESS,
-        help=(
-            "v2 virtuals: the target accuracy (relative, per point) that "
-            "TIRust's method-choice acceptance follows; default 1e-5"
-        ),
-    )
+    _add_reduction_target(parser)
     parser.add_argument(
         "--reduction-unchecked",
         dest="evaluation.reduction_unchecked",
@@ -854,7 +881,33 @@ def _add_evaluation_options(
             "default off"
         ),
     )
+    parser.add_argument(
+        "--lane-rescue",
+        dest="evaluation.lane_rescue",
+        action=argparse.BooleanOptionalAction,
+        default=argparse.SUPPRESS,
+        help=(
+            "v2 virtuals: reduce a reduction lane the backend refuses again "
+            "in a higher carrier (double-double, then arbitrary precision), "
+            "its binary64 coefficients lifted exactly, in the checked and the "
+            "unchecked mode; --no-lane-rescue leaves it to fail its point; "
+            "default on"
+        ),
+    )
+    parser.add_argument(
+        "--threads",
+        dest="evaluation.threads",
+        type=int,
+        default=argparse.SUPPRESS,
+        metavar="N",
+        help=(
+            "v2 virtuals: the native threads of the artifact's load and of "
+            "every evaluation, clamped to the usable cores (default: "
+            "RAYON_NUM_THREADS, else every core)"
+        ),
+    )
     _add_kinematics_options(parser)
+    _add_cut_options(parser)
     parser.add_argument(
         "--resolved",
         dest="evaluation.resolved",
@@ -873,6 +926,11 @@ def _add_evaluation_options(
         dest="evaluation.helicity_ids",
         action="append",
         default=argparse.SUPPRESS,
+        metavar="SELECTOR",
+        help=(
+            "select a helicity configuration (repeatable): a stable ID (h3), "
+            "a zero-based position (3) or its values (-1,1,-1,1)"
+        ),
     )
     parser.add_argument(
         "--color-flow",
@@ -893,6 +951,52 @@ def _add_evaluation_options(
         dest="evaluation.momenta",
         type=Path,
         default=argparse.SUPPRESS,
+    )
+
+
+def _add_cut_options(parser: argparse.ArgumentParser) -> None:
+    """The cuts of the drawn phase-space points (``evaluation.phase_space``)."""
+
+    parser.add_argument(
+        "--pt-min",
+        dest="evaluation.phase_space.pt_min",
+        type=float,
+        default=argparse.SUPPRESS,
+        metavar="PT",
+        help=(
+            "drawn points: least transverse momentum of every massless parton, "
+            "photon and charged lepton of the final state (evaluation."
+            "phase_space.pt_min; 0 or unset: no such cut, but check of an "
+            "artifact keeps the one it records unless 0 is given)"
+        ),
+    )
+    parser.add_argument(
+        "--delta-r-min",
+        dest="evaluation.phase_space.delta_r_min",
+        type=float,
+        default=argparse.SUPPRESS,
+        metavar="DR",
+        help=(
+            "drawn points: least distance Delta R of every pair of those legs "
+            "(evaluation.phase_space.delta_r_min; 0 or unset as --pt-min)"
+        ),
+    )
+
+
+def _add_reduction_target(parser: argparse.ArgumentParser) -> None:
+    """``--reduction-target`` (``evaluation.reduction_target``) of
+    ``evaluate``, ``profile`` and ``check``."""
+
+    parser.add_argument(
+        "--reduction-target",
+        dest="evaluation.reduction_target",
+        type=float,
+        default=argparse.SUPPRESS,
+        help=(
+            "v2 virtuals: the target accuracy (relative, per point) that "
+            "TIRust's method-choice acceptance and NinjaRS's cancellation "
+            "rescue (per lane, the target / 64) follow; default 1e-5"
+        ),
     )
 
 
@@ -950,14 +1054,42 @@ def _add_profile_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--reduction-unchecked",
         dest="evaluation.reduction_unchecked",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help=(
+            "loop artifacts: load the runtime with the unchecked reduction, "
+            "so that the stability run's binary64 calls are unchecked too (the "
+            "runtime timing's optimistic pass is unchecked by default); not "
+            "with --checked"
+        ),
+    )
+    parser.add_argument(
+        "--lane-rescue",
+        dest="evaluation.lane_rescue",
         action=argparse.BooleanOptionalAction,
         default=argparse.SUPPRESS,
         help=(
-            "loop artifacts: profile the unchecked timing mode (no accuracy "
-            "certificate); default off"
+            "loop artifacts: the lane rescue of refused reduction lanes in "
+            "every timed and stability call (default on); --no-lane-rescue "
+            "times and measures pure binary64 calls, refused points without "
+            "a value"
+        ),
+    )
+    parser.add_argument(
+        "--checked",
+        dest="benchmark.checked",
+        action=argparse.BooleanOptionalAction,
+        default=argparse.SUPPRESS,
+        help=(
+            "loop artifacts: time the checked mode instead of the optimistic "
+            "pass: the backends' own acceptance checks, a refused point served "
+            "best-effort, the default backend as auto (benchmark.checked; "
+            "default off)"
         ),
     )
     _add_kinematics_options(parser)
+    _add_reduction_target(parser)
+    _add_cut_options(parser)
     parser.add_argument(
         "--mu-r2",
         dest="evaluation.mu_r2",
@@ -1025,7 +1157,9 @@ def _add_profile_options(parser: argparse.ArgumentParser) -> None:
         metavar="ID",
         help=(
             "stable helicity ID; omitting both selector options chooses the "
-            "artifact layout's optimized profiling workload"
+            "artifact layout's optimized profiling workload (one loop: the "
+            "helicity sum); also a zero-based position (3) or the values "
+            "(-1,1,-1,1)"
         ),
     )
     parser.add_argument(
@@ -1058,6 +1192,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     subparsers = parser.add_subparsers(dest="_action", required=True)
     common = _common_parent()
+
+    export = subparsers.add_parser(
+        "export-recurrence",
+        help="Export resolved LC recurrence programs without evaluating momenta.",
+    )
+    add_export_options(export)
 
     generate = subparsers.add_parser(
         "generate",
@@ -1137,6 +1277,8 @@ def build_parser() -> argparse.ArgumentParser:
     # The rungs' kinematics improvement (m-lit lit-psimprove (G5)): the
     # evaluation keys, as Runtime.evaluate's.
     _add_kinematics_options(check)
+    _add_reduction_target(check)
+    _add_cut_options(check)
     check.add_argument(
         "--points",
         dest="check.points",
@@ -1157,9 +1299,20 @@ def build_parser() -> argparse.ArgumentParser:
         choices=("auto", "double", "double-double"),
         default=argparse.SUPPRESS,
         help=(
-            "auto (default): binary64 first, double-double only where binary64 "
-            "fails, is refused or is out of scope, arbitrary precision only "
-            "for a row double-double leaves undecided; or one carrier alone"
+            "auto (default): binary64 first, double-double only for a row "
+            "binary64 does not pass, arbitrary precision only for a row "
+            "double-double does not pass; or one carrier alone"
+        ),
+    )
+    check.add_argument(
+        "--tolerance",
+        dest="check.tolerance",
+        type=float,
+        default=argparse.SUPPRESS,
+        metavar="K",
+        help=(
+            "a check row passes iff its residue R < K times its scale S "
+            "(default: the requested relative accuracy, --reduction-target)"
         ),
     )
     check.add_argument(
@@ -1170,7 +1323,7 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="DIGITS",
         help=(
             "digits of the auto ladder's arbitrary-precision rung (default: "
-            "derived per row from the double-double shortfall)"
+            "twice double-double's, 64)"
         ),
     )
     check.add_argument(
@@ -1400,6 +1553,7 @@ def _namespace_to_invocation(
     raw["output.format"] = "json" if bool(raw.pop("_json_output", False)) else "human"
     dry_run = bool(raw.pop("_dry_run", False))
     full_physics = bool(raw.pop("_full_physics", False))
+    fields_help = bool(raw.pop("_fields_help", False))
     correlators = raw.pop("_correlators", None)
 
     positional_process = raw.pop("process", None)
@@ -1466,6 +1620,7 @@ def _namespace_to_invocation(
         dry_run=dry_run,
         full_physics=full_physics,
         correlators=correlators,
+        fields_help=fields_help,
     )
 
 
@@ -1496,8 +1651,15 @@ def _normalize_direct_arguments(
 
 def parse_cli(
     argv: Sequence[str] | None = None,
-) -> CliInvocation | LicenseRequestInvocation | UtilityInvocation:
+) -> (
+    CliInvocation
+    | LicenseRequestInvocation
+    | UtilityInvocation
+    | RecurrenceExportInvocation
+):
     arguments = list(sys.argv[1:] if argv is None else argv)
+    if arguments and arguments[0] == "export-recurrence":
+        return parse_export_recurrence(arguments[1:])
     if arguments and arguments[0] in _UTILITY_COMMANDS:
         return parse_utility(arguments)
     # ``pyamplicol CARD ACTION [--output DIR] ...`` (``card_actions``).

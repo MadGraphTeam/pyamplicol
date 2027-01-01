@@ -6,10 +6,11 @@ from __future__ import annotations
 import json
 import math
 import struct
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from pyamplicol._internal.versions import (
     EAGER_DIRECT_ARENA_RUNTIME_CAPABILITY,
@@ -38,6 +39,9 @@ from .manifest import (
     load_manifest,
 )
 from .process_groups import initial_process_groups, read_process_groups
+
+if TYPE_CHECKING:
+    from pyamplicol.api.results import GenerationStatistics
 from .security import confined_path, normalize_relative_path
 
 _EAGER_RUNTIME_KIND = "pyamplicol-runtime-eager-execution"
@@ -142,6 +146,8 @@ class ArtifactLoopInspection:
     # schemes, external photons; from the generation record), (field,
     # value) pairs; empty otherwise.
     conventions: tuple[tuple[str, str], ...] = ()
+    # What a QCD-only request leaves out (``loops.v2.qcd_subset``).
+    notices: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -336,6 +342,10 @@ class ArtifactInspection:
     evaluator_container_member_count: int | None = None
     evaluator_container_unpacked_size_bytes: int | None = None
     process_groups: ArtifactProcessGroupsInspection | None = None
+    # Wall time and peak memory of the generation that wrote the artifact
+    # (``extensions.generation.statistics``); None when not recorded (an
+    # artifact written before pyAmpliCol recorded them).
+    generation_statistics: GenerationStatistics | None = None
 
 
 def _conventions(value: object, context: str) -> tuple[tuple[str, str], ...]:
@@ -3067,14 +3077,18 @@ def _loop_process_inspection(
     process: Mapping[str, object],
     execution_path: Path,
     capability: str,
+    model: Callable[[], Any],
 ) -> ArtifactProcessInspection:
-    """Summarize one virtual process from its execution and physics records."""
+    """Summarize one virtual process from its execution and physics records
+    (and, for its notices, the stored ``model``, read only where one may
+    apply)."""
 
     from pyamplicol.generation.loop_artifact import (
         LOOP_PHYSICS_KIND,
         LOOP_RUNTIME_KIND,
         recorded_conventions,
     )
+    from pyamplicol.loops.v2.qcd_subset import stored_notice
 
     process_id = str(process["id"])
     execution = _json_mapping(execution_path, "process execution manifest")
@@ -3121,6 +3135,11 @@ def _loop_process_inspection(
     )
     sectors = _loop_sectors(metadata.get("sectors"), f"{context}.sectors")
     degrees = metadata.get("color_degrees")
+    notice = stored_notice(
+        _mapping(execution.get("request"), f"{execution_path}.request"),
+        str(process["expression"]),
+        model,
+    )
     loop = ArtifactLoopInspection(
         engine="v2",
         runtime_capability=capability,
@@ -3187,6 +3206,7 @@ def _loop_process_inspection(
         conventions=_conventions(
             recorded_conventions(manifest.extensions, process_id), context
         ),
+        notices=() if notice is None else (notice,),
     )
     external_pdgs = tuple(
         cast(int, value)
@@ -3237,6 +3257,7 @@ def _artifact_process_inspection(
     manifest: ArtifactManifest,
     process: Mapping[str, object],
     execution_path: Path,
+    model: Callable[[], Any],
 ) -> ArtifactProcessInspection:
     capabilities = tuple(
         str(value)
@@ -3252,7 +3273,7 @@ def _artifact_process_inspection(
                 f"loop process {process['id']} must declare exactly its runtime "
                 "capability"
             )
-        return _loop_process_inspection(manifest, process, execution_path, *loop)
+        return _loop_process_inspection(manifest, process, execution_path, *loop, model)
     return _process_inspection(
         manifest,
         process,
@@ -3432,8 +3453,16 @@ def _reject_retired_recurrence_metadata(artifact: str | Path) -> None:
         )
 
 
+def _generation_statistics(manifest: ArtifactManifest) -> GenerationStatistics | None:
+    from pyamplicol.generation.statistics import stored_generation_statistics
+
+    return stored_generation_statistics(manifest.extensions)
+
+
 def inspect_artifact(artifact: str | Path) -> ArtifactInspection:
     """Validate and summarize one generated artifact without loading evaluators."""
+
+    from pyamplicol.loops.v2.qcd_subset import stored_model
 
     _reject_retired_recurrence_metadata(artifact)
     manifest = load_manifest(artifact)
@@ -3441,9 +3470,10 @@ def inspect_artifact(artifact: str | Path) -> ArtifactInspection:
     model = manifest.model
     runtime = manifest.runtime
     execution_paths = _execution_paths(manifest)
+    compiled = cache(lambda: stored_model(manifest.root))
     processes = tuple(
         _artifact_process_inspection(
-            manifest, process, execution_paths[str(process["id"])]
+            manifest, process, execution_paths[str(process["id"])], compiled
         )
         for process in manifest.processes
     )
@@ -3537,6 +3567,7 @@ def inspect_artifact(artifact: str | Path) -> ArtifactInspection:
         evaluator_container_member_count=container_member_count,
         evaluator_container_unpacked_size_bytes=container_unpacked_size,
         process_groups=_process_groups_inspection(manifest),
+        generation_statistics=_generation_statistics(manifest),
     )
 
 

@@ -31,26 +31,59 @@ Dependencies use ordinary pinned Git revisions and Cargo's lockfile. No ignored
 reference directory or `upstream` symlink is needed. The standalone workspace
 aligns Symbolica with the application's shared core and uses:
 
-- NinjaRS `71eddb151e3994e6db8222221cde48b7510cc547` (the box mu-expansion's
-  conditioning bound: typed refusal of near-planar lanes in every carrier, the
-  binary64 engines deciding a flagged lane a posteriori, on
-  main `98e223da` = main `b3a29c85`, PRs #7-#12 and #14, the 0BSD relicence,
-  and the re-pins on the Symbolica and oneloopmaster revisions below; UV/IR
-  pole selection through
-  the master providers, the fast engine's UV residues `fast::tensor_uv`,
-  threshold-free light-like spinors).
-- Symbolica, Numerica and Graphica `dfe6bd97b974b1028dc63071ea165136cd2b0ef5`:
-  symbolica-dev/symbolica `community` 36cbac3a plus the consolidated upstream
-  PR symbolica-dev/symbolica#163 (batched evaluation, `DualNumber` views,
-  state-minimal evaluator saves, complex-modulus Dual derivatives,
-  deterministic integer factor signs, polynomial exponents bounded by the
-  i32 conversion range, a journaled conditional cache in the direct evaluator
-  translator, native Python ComplexFloat operands at the more precise
-  component's precision), branch `loop_me_pyamplicol` of
-  `https://github.com/ValentinHirschi/symbolica` (see `dependencies/README.md`).
-- FeynKit `d1904bf2bd5bf4f26969a73b415095e941a55610`, the owner's coherent
-  dependency revision recorded by NinjaRS.
-- oneloopmaster `bd703d09a78f7849a6b86a07096e6f222fc01193` (its main: per-evaluator
+- NinjaRS `d58aa96f9703ef5e6d6ad0eae107b22dc9d537cc` (main: `41e21234` + the fast engine's runtime
+  SIMD tensor sweeps, bitwise the scalar ones, kinematics shared by consecutive lanes of
+  bitwise identical kinematics, `FastGroupedInput` / `evaluate_grouped_tensor` on the
+  borrowed `TensorView` with its `TensorScratch`, and the opt-in shared-monomial
+  contraction of unchecked runs; `41e21234` = main after PR #25: its oneloopmaster pin moved to
+  `a4b16f70`, the revision TIRust pins; on `1f3d9d0e` = PR #24, oneloopmaster
+  `cdbc912`, on `e1d94412` = main after PR #23:
+  the local cancellation rescue the checked reduction drives, and PR #22,
+  on top of `a2546170`, main after PR #20:
+  `f7f5e165` + `ninjars_symbolica::reserve`, the history-independent exact
+  evaluators, called by `rusticol_core::symbol_order`; `f7f5e165` = PR #19:
+  main `3116e5e6` = `ac66cf6c` + PR #16, the box-Gram
+  conditioning bound of the generic engine, + the records of why a lane is
+  refused, shown in the lane status texts; `ac66cf6c` = branch
+  `symbolica-community-2`: main `b51b7465`'s crate sources, i.e. per-row evaluation
+  without the batch evaluator on main `cf28d8e0` (its scoped Symbolica library
+  licence, the box mu-expansion's conditioning bound, UV/IR pole selection
+  through the master providers, the fast engine's UV residues
+  `fast::tensor_uv`, threshold-free light-like spinors), pinned on the
+  Symbolica, FeynKit and oneloopmaster revisions below).
+- Symbolica, Numerica and Graphica `d0424f9e414d3007889f8a98b404a1b1a91b37a7`:
+  symbolica-dev/symbolica `community` (main `238dc613`, the author's
+  state-omitting evaluator saves, plus his community-only commits; see
+  `dependencies/README.md`).
+- TIRust main after PR #83 (its oneloopmaster pin moved to `a4b16f70`), on
+  `c20d0be2` (main after PRs #76, a relation's constant denominator
+  identity held to the inputs' rounding, and #77, exactly dependent triangles
+  kept on their relation at a stability threshold of 0; on `6ba4b531` = PR #70,
+  refusal texts that name the failed
+  estimate, on `100e18b4` = PR #72: a triangle refused by its PV
+  estimate or its fixed-precision floor goes to a higher precision instead of
+  the affine-relation variants; on `8543f604` = PR #63, optional
+  lane-independent direct workspaces, merged with main `177e1f0e`: PRs #44 to
+  #59, #61 and #64, degenerate kinematics decided at the inputs' rounding,
+  P-wave and flat onia, dependent triangles and boxes, rank-0 triangles at
+  degenerate invariants left to MPFR, triangles near a vanishing Källén
+  function gated by their PV error growth with a fixed-precision floor; on
+  main `1c130a81` = main `a8dba684` + PR #43, MPFR rounded at the
+  working precision in the direct engine; `a8dba684` = `2b9ba961` + PRs #41 and #42;
+  `2b9ba961` = branch `symbolica-community-2`: main
+  `a5d4afbf`, PR #35 and the move to Symbolica community, re-pinned; with per-row evaluation instead of the batch
+  evaluator, on 49dc836e's direct-engine fix for plan variants at exactly
+  degenerate kinematics and TIRust's scoped Symbolica library key), behind
+  the cargo feature `tir` (below).
+- FeynKit `ea3faaae063b1400570c15cf7e055f48312e9329` (ValentinHirschi/gammaloop
+  `pyamplicol-community`: alphal00p/gammaloop `d1904bf2`, the owner's coherent
+  dependency revision recorded by NinjaRS, plus Spenso's `conj` in Numerica
+  3.1's numeric trait).
+- oneloopmaster `a4b16f70f113202b491761a7c3da0b8f1e09ac60` (main after #25, a soft three-mass box at a
+  vanishing channel that keeps its labelling, and #23, the small-momentum C0
+  series at extreme mass ratios, on `cdbc912` = `07fc754f` + #21, a cancellation-free
+  series of the native binary64 / double-double C0 at small external momenta;
+  `07fc754f` = branch `symbolica-community-2`: `3b6f229f`'s sources, per-evaluator
   `PoleSelection`, TIRust's oneloop patches incl. #17/#18, the 0BSD relicence,
   #19's order-independent massless triangle (trif0) with a hand-written
   binary64/double-double kernel, and #20's exact bubble reduction of a C0 at a
@@ -147,7 +180,7 @@ numerical transport:
   takes `precision` in decimal digits). Decimal strings are needed only at
   external ingress/egress. Failed lanes carry no value.
 - `CoefficientEvaluator`: a saved exact evaluator mapped to the chosen carrier
-  through Symbolica's instruction-batched evaluator (GIL released).
+  through Symbolica's evaluator, run row by row (GIL released).
 - Engine v2 (`docs/development/loop_v2/DESIGN.md` §11-§12): `V2Reducer`,
   `V2Executor`, `V2Program`, `V2PlanModel`, `V2Dag`, `V2Generation`,
   `SeedBuilder`, `V2SeedFourier`, `NativeCellEngine`/`NativeCellTable`, the

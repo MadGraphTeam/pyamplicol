@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: 0BSD
-# Loop example: profile the gg_zgg artifact (time per stage, checked
-# default; add --reduction-unchecked for the unchecked timing mode) on both
+# Loop example: profile the gg_zgg artifact (time per stage, optimistic
+# default; add --checked for the checked timing mode) on both
 # reduction backends side by side; --stability adds the stable-digit statistics
 # (pyamplicol profile --card loop_gg_zgg_profile.toml --stability).
 
@@ -12,13 +12,12 @@ artifact = "artifacts/loop_gg_zgg"
 momenta = "data/loop_gg_zgg_momenta.json"
 
 [benchmark]
-batch_size = 32
-warmup_runs = 1
-minimum_samples = 3
-# The flat points of --stability: two, the fewest with a median row. This
-# cannot reach the ten seconds of the other cards: NinjaRS's double-double
-# reference of this loop-induced process costs about 30 s per point (TIRust's
-# about 0.3 s), so --stability takes about a minute here. For larger counts
-# profile TIRust alone (--loop-reduction tirust --stability-points 30 runs in
-# about ten seconds); raise with --stability-points.
-stability_points = 2
+# profile: the counts come from the time budgets (about 10 s for the runtime
+# timing, a minute per stability worker) so that an expensive process stays
+# bounded; --completion-time 10m sets the whole profile's time instead, and
+# batch_size, minimum_samples or stability_points set here are honoured.
+# --stability runs on up to 10 worker processes (the default --n_core; at
+# most the usable cores and what three quarters of the memory available
+# hold; a value set here or on the command line is honoured as given). The
+# live display shows every phase with its ETA; Ctrl-C prints the tables of
+# what is complete.

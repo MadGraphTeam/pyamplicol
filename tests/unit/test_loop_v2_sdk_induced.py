@@ -56,6 +56,21 @@ FAILED_STATUS = 3
 BEST_EFFORT_STATUS = 5  # RUSTICOL_VIRTUAL_BEST_EFFORT (m-lit ux-besteffort)
 
 
+@pytest.fixture(autouse=True)
+def _without_lane_rescue(monkeypatch):
+    """These tests exercise the mechanisms behind the lane rescue (the
+    per-point fallback and its guard, best-effort values, the unchecked
+    mode against the checked one) on points whose refused lanes the lane
+    rescue would serve: they run without it, the Python runtimes by their
+    default (``lane_rescue``, ``reduction.default_lane_rescue``), the C ABI
+    handles by ``rusticol_virtual_set_lane_rescue(handle, 0)``
+    (``test_loop_v2_sdk_induced._open``)."""
+
+    from pyamplicol.loops.v2 import reduction
+
+    monkeypatch.setattr(reduction, "default_lane_rescue", lambda: False)
+
+
 @pytest.fixture(scope="module")
 def artifacts(loop_sm_ufo, loop_native, tmp_path_factory):
     return {
@@ -114,11 +129,18 @@ def _json(sdk, function, handle) -> dict:
 
 
 def _open(sdk, artifact: Path):
+    """A C ABI handle; with the lane rescue off where the Python default is
+    (the tests of the mechanisms behind it, ``_without_lane_rescue``)."""
+
+    from pyamplicol.loops.v2.reduction import default_lane_rescue
+
     handle = ctypes.c_void_p()
     status = sdk.rusticol_virtual_open(
         str(artifact).encode(), b"p", None, None, ctypes.byref(handle)
     )
     assert status == 0, _error(sdk)
+    if not default_lane_rescue():
+        assert sdk.rusticol_virtual_set_lane_rescue(handle, 0) == 0, _error(sdk)
     return handle
 
 
@@ -958,6 +980,9 @@ int main(int argc, char **argv) {
   }
   try {
     rusticol::VirtualRuntime runtime(argv[1], std::string(argv[2]));
+    // The lane rescue off, as the Python calls of the modules using this
+    // client (their fallback and guard are what is tested).
+    runtime.set_lane_rescue(false);
     runtime.set_reduction_target(std::strtod(argv[4], nullptr));
     runtime.set_arithmetic(argv[5]);
     if (argc > 6) runtime.set_poles(argv[6]);
@@ -989,14 +1014,20 @@ def test_the_sdk_fallback_and_target_need_no_symbolica_licence(
     while another process holds the restricted Symbolica permit, sets the
     target accuracy and runs "auto" in binary64 on u u~ > h g g at the
     target that refuses point 0's method-choice lanes: the per-point NinjaRS
-    fallback serves point 0, and the output equals the licensed run's. A
-    double-double "auto" call without ``SYMBOLICA_LICENSE`` (the package
-    library key on, as every SDK double-double call) runs on TIRust with its
-    fallback armed and equals the licensed run's."""
+    fallback serves point 0, and the output is bitwise the licensed run's
+    with the key off, and agrees with the licensed key-on run's to 1e-11
+    relative (the key-on run halves by parity, the key-off run does not:
+    they differ at rounding). A fresh process without ``SYMBOLICA_LICENSE``
+    and the package key on, while the permit is held, runs cleanly and is
+    bitwise the licensed key-on run. A double-double "auto" call without
+    ``SYMBOLICA_LICENSE`` (the package library key on, as every SDK
+    double-double call) runs on TIRust with its fallback armed and equals
+    the licensed run's."""
 
     import importlib.util
     import os
     import re
+    import struct
     import subprocess
 
     from pyamplicol import Runtime
@@ -1075,19 +1106,39 @@ def test_the_sdk_fallback_and_target_need_no_symbolica_licence(
         assert "restricted Symbolica" not in output
         return done.stdout.splitlines()
 
+    def values(line: str) -> list[float]:
+        name, *bits = line.split()
+        assert name == "virtual"
+        return [struct.unpack("<d", int(b).to_bytes(8, "little"))[0] for b in bits]
+
     lock = tmp_path / "symbolica-locks"
     lock.mkdir()
     lock.chmod(0o700)
     base = {k: v for k, v in os.environ.items() if k != "SYMBOLICA_LICENSE"}
+    key_off = {"PYAMPLICOL_NATIVE_LIBRARY_KEY": "off"}
     with portability.RestrictedPermit(lock_dir=str(lock)) as permit:
         assert permit.record["verified"], permit.record
-        unlicensed = run(
-            permit.environment({**base, "PYAMPLICOL_NATIVE_LIBRARY_KEY": "off"}),
-            "double",
-            target,
-        )
+        unlicensed = run(permit.environment({**base, **key_off}), "double", target)
+        # The package key on, no user licence, the permit still held.
+        unlicensed_keyed = run(permit.environment(dict(base)), "double", target)
+    licensed_off = run({**os.environ, **key_off}, "double", target)
     licensed = run(dict(os.environ), "double", target)
-    assert unlicensed == licensed
+    assert unlicensed == licensed_off
+    assert unlicensed_keyed == licensed
+    # Key off and key on: the same statuses and fallback record, the values
+    # equal to rounding (parity halving on the keyed path only).
+    assert unlicensed[0] == licensed[0]
+    assert unlicensed[2] == licensed[2]
+    off, on = values(unlicensed[1]), values(licensed[1])
+    assert len(off) == len(on) and len(on) % len(points) == 0
+    width = len(on) // len(points)
+    for start in range(0, len(on), width):
+        scale = max(abs(v) for v in on[start : start + width])
+        assert scale > 0.0
+        for a, b in zip(
+            off[start : start + width], on[start : start + width], strict=True
+        ):
+            assert abs(a - b) <= 1e-11 * scale, (start // width, a, b)
     statuses, _values, diagnostics = licensed
     assert statuses == "statuses" + " 4" * len(points)
     record = json.loads(diagnostics.split(" ", 1)[1])
@@ -1105,14 +1156,16 @@ def test_the_sdk_fallback_and_target_need_no_symbolica_licence(
     assert record["arithmetic"] == "double-double"
 
 
-def test_a_structural_tirust_refusal_falls_back_at_the_default_target(
+def test_a_checked_tirust_refusal_falls_back_at_the_default_target(
     loop_native, tmp_path
 ):
-    """F3 (c), Done 1 (ii) (1), at the DEFAULT target (1e-5): a refusal no
-    acceptance governs. g g > a a g (LI-33) at its first frozen stream points:
-    TIRust's conditioning gates refuse a row and then its method choice
-    refuses it too ("refused by the gates, then by the method choice"), so
-    explicit "tirust" fails the point typed in the Python API and the C ABI;
+    """F3 (c), Done 1 (ii) (1), at the DEFAULT target (1e-5): g g > a a g
+    (LI-33) at its first frozen stream points, where TIRust refuses a point
+    on its acceptance check (before m-lit tir-uuzggg the refusal was
+    structural: its conditioning gates and then its method choice refused a
+    row; that row now goes through the verified last resort, whose
+    acceptance check refuses a lane), so explicit "tirust" fails the point
+    typed in the Python API and the C ABI;
     "auto" serves it on NinjaRS (its value bitwise the explicit NinjaRS one,
     its record NinjaRS and the fallback's reason), the C ABI's diagnostics
     naming it under "fallbacks", bitwise the Python API's values. A binary64
@@ -1142,20 +1195,19 @@ def test_a_structural_tirust_refusal_falls_back_at_the_default_target(
     tirust = runtime.evaluate(exact_points, reduction="tirust", **options)
     ninjars = runtime.evaluate(exact_points, reduction="ninjars", **options)
     auto = runtime.evaluate(exact_points, **options)
-    refused = [
-        p
-        for p, lane in enumerate(tirust.diagnostics)
-        if "refused by the gates, then by the method choice" in lane.detail
-    ]
+    refused = [p for p, value in enumerate(tirust.values) if value is None]
     assert refused, [lane.detail[:200] for lane in tirust.diagnostics]
     for p, lane in enumerate(auto.diagnostics):
         if tirust.values[p] is None:
             assert lane.reduction.effective == "ninjars", p
-            assert (
-                "refused by the gates, then by the method choice"
-                in (lane.reduction.reason)
-                or p not in refused
-            )
+            assert any(
+                cause in lane.reduction.reason
+                for cause in (
+                    "lane refused by its check",
+                    "check row failed",
+                    "gate-0 last resort",
+                )
+            ), lane.reduction.reason
             assert repr(auto.values[p]) == repr(ninjars.values[p]), p
             assert lane.reduction.guard_estimate is None, p
         else:

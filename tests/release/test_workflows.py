@@ -145,6 +145,7 @@ def test_candidate_ci_is_read_only_and_covers_release_hosts() -> None:
     assert "just source-gate" not in workflow
     assert workflow.count("tools/release/test_deployment.py") == 2
     assert "gcc-c++ gcc-gfortran make" in workflow
+    assert "gfortran-15" in workflow
     assert "brew install gcc" in workflow
     macos_job = workflow.split("  macos-candidate:\n", maxsplit=1)[1].split(
         "\n  manylinux-candidate:\n",
@@ -200,8 +201,14 @@ def test_automatic_tests_cover_generation_config_provenance() -> None:
         "  release-runtime:\n",
         maxsplit=1,
     )[1]
-    assert "    if: github.event_name != 'push'\n" in runtime_job
-    assert "    needs: [python-compatibility, source-contracts]\n" in runtime_job
+    # It skips on pushes and on a docs-only change (the changes job).
+    assert (
+        "    if: github.event_name != 'push' && "
+        "needs.changes.outputs.docs_only != 'true'\n"
+    ) in runtime_job
+    assert (
+        "    needs: [changes, python-compatibility, source-contracts]\n"
+    ) in runtime_job
     assert "PYAMPLICOL_BUILD_MODE: release" in runtime_job
     assert "PYAMPLICOL_BUILD_MODE: candidate" not in workflow
     assert "--candidate" not in runtime_job
@@ -333,6 +340,11 @@ def test_release_workflow_uses_one_retained_sdist_and_all_targets() -> None:
     assert "ref: ${{ github.sha }}" in workflow
     assert "--sdist-only" in workflow
     assert workflow.count("--retained-sdist") >= 2
+    # macOS builds the shipped wheel from the sdist only; manylinux keeps the
+    # checkout comparison wheel.
+    assert "--skip-checkout-wheel" in macos_job
+    assert workflow.count("--skip-checkout-wheel") == 1
+    assert "TMPDIR=%s\\n" in macos_job
     assert "macos-15\n" in workflow
     assert "macos-15-intel" in workflow
     assert "manylinux_2_28_x86_64" in workflow
@@ -367,6 +379,7 @@ def test_release_workflow_uses_one_retained_sdist_and_all_targets() -> None:
     assert "python tools/release/check_dependencies.py" in workflow
     assert "tests/unit/test_dependency_gate.py" in workflow
     assert "just source-gate" not in workflow
+    assert "gfortran-15" in workflow
     assert "brew install gcc" in workflow
     assert f'RUSTUP_TOOLCHAIN: "{RUST_TOOLCHAIN}"' in macos_job
     assert "gcc-c++ gcc-gfortran make" in workflow

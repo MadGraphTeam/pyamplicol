@@ -560,6 +560,49 @@ fn extended_precision_carriers_keep_their_precision() {
     }
 }
 
+/// Double-double takes the FMA build of the kernels where the CPU has FMA
+/// (none under the baseline cap), and its values are bitwise those of the
+/// baseline build.
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn double_double_kernels_take_fma_bitwise() {
+    let fma =
+        std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma");
+    assert_eq!(Simd::fused(Some("baseline")), Simd::Baseline);
+    let expected = if fma { Simd::Fma } else { Simd::Baseline };
+    assert_eq!(Simd::fused(None), expected);
+    assert_eq!(Simd::fused(Some("avx2")), expected);
+    assert_eq!(
+        Simd::detect::<DoubleFloat>(),
+        Simd::fused(std::env::var(KERNEL_SIMD_ENV).ok().as_deref())
+    );
+    let mut rng = Lcg(0xf3a);
+    let products = MonomialProductTable::new(2, 1);
+    let segment = Segment::new(4, 4, 4, 4, &products, 3);
+    let layout = segment.dense_fused_layout();
+    let convert = |values: Vec<Rational>| -> Vec<DoubleFloat> {
+        values.iter().map(DoubleFloat::from).collect()
+    };
+    let input = convert(rng.lane_vectors(4 * segment.input_row_len()));
+    let factor = convert(rng.lane_vectors(2 * layout.entries().len()));
+    let links: Vec<RowLink> = (0..4)
+        .map(|r| RowLink {
+            output: (r / 2) as u32,
+            input: r as u32,
+            block: (r % 2) as u32,
+        })
+        .collect();
+    let zero = DoubleFloat::from(0.0);
+    let len = 2 * segment.output_row_len() * lane_vector_len(L);
+    let mut dispatched = vec![zero; len];
+    fused_edge::<DoubleFloat, L>(&segment, &layout, &input, &factor, &links, &mut dispatched);
+    let mut baseline = vec![zero; len];
+    fused_edge_body::<DoubleFloat, L>(&segment, &layout, &input, &factor, &links, &mut baseline);
+    assert_eq!(dispatched, baseline);
+    assert_eq!(format!("{dispatched:?}"), format!("{baseline:?}"));
+    assert!(dispatched.iter().any(|v| v.to_f64() != 0.0));
+}
+
 #[cfg(target_arch = "x86_64")]
 #[test]
 fn the_simd_cap_only_lowers_the_width() {
@@ -943,4 +986,101 @@ fn diagonal_schedules_need_a_square_diagonal() {
     // Output blocks that are not the segment's cut x out.
     assert_eq!(DiagonalSchedule::new(&layout, &products, 2, 3, 3, 2), None);
     assert_eq!(DiagonalSchedule::new(&layout, &products, 2, 2, 2, 2), None);
+}
+
+/// The seeded split accumulation of a step (edge-outer, which batches of
+/// four or more points run, or row-stationary) gives each output row
+/// bitwise the reference `acc += leaf * current` per link in double-double,
+/// whose product is not bitwise commutative: a point's value does not
+/// depend on the lane width its batch runs at.
+#[test]
+fn seeded_split_edges_and_rows_are_bitwise_the_reference_in_double_double() {
+    fn check<const W: usize>(width: usize) {
+        let v = lane_vector_len(W);
+        let mut rng = Lcg(0x5eed_0000 + width as u64 * 31 + W as u64);
+        // Thirds and sevenths: double-double values with nonzero low parts.
+        let mut value = || {
+            let num = (rng.next() % 19) as i64 - 9;
+            let den = [3i64, 7, 11, 13][(rng.next() % 4) as usize];
+            DoubleFloat::from(&Rational::from((num, den)))
+        };
+        let (rows, blocks, outputs) = (3usize, 2usize, 2usize);
+        let seeds: Vec<DoubleFloat> = (0..rows * v).map(|_| value()).collect();
+        let weight = value();
+        let current: Vec<DoubleFloat> = (0..blocks * width * v).map(|_| value()).collect();
+        let links = [
+            RowLink {
+                output: 0,
+                input: 0,
+                block: 1,
+            },
+            RowLink {
+                output: 1,
+                input: 2,
+                block: 0,
+            },
+            RowLink {
+                output: 0,
+                input: 1,
+                block: 0,
+            },
+            RowLink {
+                output: 1,
+                input: 1,
+                block: 1,
+            },
+            RowLink {
+                output: 0,
+                input: 2,
+                block: 1,
+            },
+        ];
+        let zero = DoubleFloat::from(0.0);
+        let source = SeedSource::Direct(&seeds);
+        // The reference: the leaf row, then `cmac(acc, leaf, current)`.
+        let mut reference = vec![zero.clone(); outputs * width * v];
+        for link in &links {
+            let (o_re, o_im) =
+                eval_leaf_row::<DoubleFloat, W>(source, &weight, link.input as usize, &zero);
+            let leaf: Vec<DoubleFloat> = o_re.into_iter().chain(o_im).collect();
+            for nu in 0..width {
+                let j = &current[(link.block as usize * width + nu) * v..][..v];
+                let dst = &mut reference[(link.output as usize * width + nu) * v..][..v];
+                cmac::<DoubleFloat, W>(dst, &leaf, j);
+            }
+        }
+        let mut edges = vec![zero.clone(); outputs * width * v];
+        split_seeded_edge::<DoubleFloat, W>(
+            width, source, &weight, &current, &links, &mut edges, &zero,
+        );
+        assert_eq!(edges, reference, "edge-outer, width {width}, {W} lanes");
+        let parts = [SeededSplitPart {
+            seed: source,
+            weight: &weight,
+            current: &current,
+        }];
+        for output in 0..outputs {
+            let entries: Vec<SplitRowEntry> = links
+                .iter()
+                .filter(|link| link.output as usize == output)
+                .map(|link| SplitRowEntry {
+                    part_id: 0,
+                    input: link.input,
+                    block: link.block,
+                })
+                .collect();
+            let mut row = vec![zero.clone(); width * v];
+            split_seeded_row::<DoubleFloat, W>(width, &parts, &entries, &mut row, &zero);
+            assert_eq!(
+                row[..],
+                reference[output * width * v..][..width * v],
+                "row-stationary, width {width}, {W} lanes, row {output}"
+            );
+        }
+    }
+    for width in [4, 3] {
+        check::<1>(width);
+        check::<2>(width);
+        check::<4>(width);
+    }
 }

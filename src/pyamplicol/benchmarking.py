@@ -3,7 +3,8 @@
 
 from __future__ import annotations
 
-import json
+import contextlib
+import gc
 import math
 import os
 import platform
@@ -12,9 +13,9 @@ import threading
 import time
 import tomllib
 import warnings
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from copy import deepcopy
-from dataclasses import dataclass, fields, replace
+from dataclasses import dataclass, fields, is_dataclass, replace
 from pathlib import Path
 from typing import Any, Literal, cast
 
@@ -30,12 +31,14 @@ from pyamplicol.api.results import (
     ProcessPhysics,
 )
 from pyamplicol.config import BenchmarkConfig, RunConfig
+from pyamplicol.config.errors import SymbolTableError
 from pyamplicol.reporting import (
     ProgressEnd,
     ProgressSink,
     ProgressStart,
     ProgressUpdate,
 )
+from pyamplicol.reporting.resources import PeakMemory, peak_memory
 
 _MAX_SAMPLE_RUNTIME_SECONDS = 0.25
 _MAX_CALIBRATION_BLOCKS = 2
@@ -275,6 +278,14 @@ class BenchmarkBackend:
         *,
         points: Momenta | None = None,
     ) -> BenchmarkResult:
+        if self._config.single_helicity:
+            from pyamplicol.api.errors import ConfigurationError
+
+            raise ConfigurationError(
+                "benchmark.single_helicity (--single-helicity) profiles one-loop "
+                "artifacts; select a tree-level artifact's helicities with "
+                "--helicity"
+            )
         target_path = _benchmark_target_path(target)
         runtime = self._runtime(target)
         if (
@@ -472,6 +483,9 @@ class BenchmarkBackend:
                     total=None,
                 )
             )
+        # The peak RAM of the profiled region: warm-ups, calibration and the
+        # timed blocks (left on any exit: the measurement only reads).
+        peak = peak_memory().__enter__()
         try:
             if compact_context is not None:
                 cold_warmup_state_before = _on_the_fly_runtime_state_census(
@@ -702,11 +716,14 @@ class BenchmarkBackend:
                 self._progress.emit(
                     ProgressEnd(active_task_id, success=False, message=str(exc))
                 )
+            if isinstance(exc, SymbolTableError):
+                raise
             if isinstance(exc, EvaluationError):
                 raise
             if exc is chunk_guard_failure:
                 raise
             raise EvaluationError(f"runtime benchmark failed: {exc}") from exc
+        peak.__exit__(None, None, None)
         if self._progress is not None and not interrupted:
             self._progress.emit(ProgressEnd(task_id))
 
@@ -1023,6 +1040,7 @@ class BenchmarkBackend:
             process_id=process_id,
             process_expression=process_expression,
             timing_breakdown=timing_breakdown,
+            peak_memory=peak.result,
         )
 
     def _runtime(
@@ -1148,12 +1166,8 @@ def _default_lc_profile_selectors(
     color_flows = tuple(selected_color_ids)
     if physics.color_accuracy != "lc" or lc_flow_layout is None:
         return helicities or None, color_flows or None
-    complete_helicities = _is_complete_selector_set(
-        helicities, physics.helicity_ids
-    )
-    complete_color_flows = _is_complete_selector_set(
-        color_flows, physics.color_ids
-    )
+    complete_helicities = _is_complete_selector_set(helicities, physics.helicity_ids)
+    complete_color_flows = _is_complete_selector_set(color_flows, physics.color_ids)
     if lc_flow_layout == _LC_TOPOLOGY_REPLAY_LAYOUT:
         normalized_helicities = None if complete_helicities else helicities or None
         normalized_color_flows = (
@@ -2757,17 +2771,24 @@ def _sample_statistics(samples: list[float]) -> tuple[float, float, float, float
 class VirtualProfileResult:
     """The profile of a v2 virtual (loop) runtime (``pyamplicol profile`` of a
     loop artifact, :class:`pyamplicol.BenchmarkRunner`): ``samples`` timed
-    calls of one batch of ``batch`` points (the validation points repeated,
-    or the caller's), finite part only, at the runtime's reduction setting.
+    calls of ``batch`` points each after ``warmup`` untimed ones (distinct
+    flat points, a new batch every call: ``_PointBatches``; or the
+    caller's), finite part only, at the runtime's reduction setting, at
+    least ``benchmark.minimum_samples`` calls and more until the timed calls
+    reach ``benchmark.target_runtime`` seconds (``_timed_calls``).
     ``seconds_per_point`` is the median call's wall time per point (``low``
-    and ``high`` the fastest and slowest call's); ``stages`` splits the
-    timed calls' total wall time per point into the groups of
-    ``runtime.virtual.PROFILE_GROUPS`` from the executor's always-on stage
+    and ``high`` the fastest and slowest call's); ``stages`` splits it into
+    the groups of ``runtime.virtual.PROFILE_GROUPS`` in the shares of the
+    timed calls' total wall time read from the executor's always-on stage
     reports of the same calls, every native batch of a call counted
     (``runtime.virtual.collected_stage_seconds``; no other timer runs, so
-    ``label`` is None).
+    ``label`` is None): the stages add up to ``seconds_per_point``.
     ``reduction`` is the requested, effective backend and reason of the
-    last call; ``unchecked`` the reduction_unchecked setting."""
+    last call; ``unchecked`` whether the timed calls reduced unchecked (the
+    setting of the calls, ``_timed_unchecked``: a best-effort point's own
+    unchecked re-evaluation does not make a checked call unchecked);
+    ``threads``
+    the native threads of the timed calls (the executor's report)."""
 
     process_id: str
     process_expression: str | None
@@ -2786,6 +2807,118 @@ class VirtualProfileResult:
     # The failed timed points per reason (``failure_reason``), most frequent
     # first.
     failure_reasons: tuple[tuple[str, int], ...] = ()
+    # The timed points the backend refused and served with their best-effort
+    # value (``on_failure="best-effort"``, the checked mode; never in the
+    # optimistic pass; not counted in ``failed_points``) and their reasons,
+    # most frequent first.
+    best_effort_points: int = 0
+    best_effort_reasons: tuple[tuple[str, int], ...] = ()
+    # The timed points served with a lane rescue (``VirtualLaneDiagnostic.
+    # lane_rescue``: reduction lanes refused in binary64 reduced again in a
+    # higher carrier; in the checked and the unchecked mode) and their causes
+    # (``lane_rescue_reason``), most frequent first.
+    lane_rescue_points: int = 0
+    lane_rescue_reasons: tuple[tuple[str, int], ...] = ()
+    # The peak resident set size of this process over the binary64 warm-up
+    # and timed calls (``reporting.resources.peak_memory``).
+    peak_memory: PeakMemory | None = None
+    # The reference precision's timing when ``profile_virtual`` is given one
+    # (``reference=``; ``pyamplicol profile``: its ground truth), timed after
+    # the binary64 calls (``_reference_timing``); None otherwise (nothing
+    # extra runs).
+    reference: PrecisionTiming | None = None
+    # The native threads of the timed calls (the executor's report; None:
+    # not reported).
+    threads: int | None = None
+    # The process's CPU time over the wall time of the timed calls: at most
+    # about 1 on one core (below 1 when the host took the core from it),
+    # approaching N on N native threads.
+    cpu_per_wall: float | None = None
+    # The seconds of the binary64 warm entry when it replaced the untimed
+    # warm-up point (``_prepared``; None: none ran).
+    prepared_seconds: float | None = None
+    # The reference pass was asked for but left out (its timed calls, or
+    # all of it): rule B on this backend's measured numbers
+    # (``reference["scope"]``, ``_scope_drops``).
+    reference_skipped: bool = False
+    # The untimed reference point's seconds when one ran (a measured cold
+    # point: what rule B learns from it).
+    reference_point_seconds: float | None = None
+    # With N > 1 native threads (``profile --runtime-threads``): the time per
+    # point of the same calls' points on one thread (a short timing of its
+    # own, ``one_thread_profile``) and its timed calls; None: not measured.
+    one_thread_seconds_per_point: float | None = None
+    one_thread_calls: int = 0
+
+    def cli_json(self) -> dict[str, object]:
+        """The JSON form (``cli.main``), plain JSON values at every level
+        (``_plain``): every field, the one-thread timing's only when it ran
+        (one thread: the document as before it existed); at each precision
+        level, binary64 and the reference, ``prepared_seconds`` only where
+        its warm entry ran."""
+
+        out = cast("dict[str, Any]", _plain(self))
+        if self.one_thread_seconds_per_point is None:
+            out.pop("one_thread_seconds_per_point")
+            out.pop("one_thread_calls")
+        if self.prepared_seconds is None:
+            # No warm entry ran: the document as before it existed.
+            out.pop("prepared_seconds")
+        if self.reference is not None and self.reference.prepared_seconds is None:
+            out["reference"].pop("prepared_seconds")
+        if not self.reference_skipped:
+            out.pop("reference_skipped")
+        if self.reference_point_seconds is None:
+            out.pop("reference_point_seconds")
+        return out
+
+
+def _plain(value: object) -> object:
+    """``value`` as plain JSON values (``VirtualProfileResult.cli_json``): a
+    dataclass as its fields, a sequence as a list, a mapping with string
+    keys; leaves as they are."""
+
+    if is_dataclass(value) and not isinstance(value, type):
+        return {item.name: _plain(getattr(value, item.name)) for item in fields(value)}
+    if isinstance(value, (list, tuple)):
+        return [_plain(entry) for entry in value]
+    if isinstance(value, Mapping):
+        return {str(key): _plain(entry) for key, entry in value.items()}
+    return value
+
+
+@dataclass(frozen=True, slots=True)
+class PrecisionTiming:
+    """The timed calls of a profile in a reference carrier
+    (``VirtualProfileResult.reference``, ``_reference_timing``): one
+    optimistic pass per point (the unchecked reduction of the profiled
+    backend alone, no stability checks, no rescue, no best-effort
+    re-evaluation), ``samples`` calls of ``batch`` points after ``warmup``
+    warm-up calls, each call on the first ``batch`` points of the binary64
+    timing's batch of the same index; ``seconds_per_point`` the median
+    call's wall time per point, ``low`` and ``high`` the fastest and slowest
+    call's; ``points`` the timed points; ``failed_points`` those without a
+    value, ``failure_reasons`` their reasons (``failure_reason``), most
+    frequent first; ``digits`` the decimal digits of arbitrary precision
+    (None for double-double)."""
+
+    arithmetic: str
+    batch: int
+    samples: int
+    warmup: int
+    points: int
+    seconds_per_point: float
+    low: float
+    high: float
+    failed_points: int
+    failure_reasons: tuple[tuple[str, int], ...] = ()
+    # The peak resident set size over these calls, made after the binary64
+    # ones in the same process (their state resident).
+    peak_memory: PeakMemory | None = None
+    digits: int | None = None
+    # The seconds of the carrier's warm entry when it replaced the untimed
+    # warm-up call (``_prepared``; None: no warm entry ran).
+    prepared_seconds: float | None = None
 
 
 def is_virtual_artifact(path: os.PathLike[str] | str) -> bool:
@@ -2834,87 +2967,980 @@ def _initial_invariant(point: Sequence[Sequence[object]], initial: int) -> str:
     return repr(initial_invariant(point, initial, exact=False))
 
 
+def require_artifact_parameters(config: object) -> None:
+    """Refuse a profile or benchmark whose configuration sets
+    ``evaluation.model_parameters``: they load the artifact at its own model
+    parameters (their timed calls and their flat points alike), so the file
+    would be ignored. The one check of every entry point: the lowest shared
+    functions of the profiles (``_profile_runtime``, which loads a profiled
+    runtime, and ``_PointBatches``, through which every profiled call and
+    every drawn point of ``profile_virtual`` and ``profile_points`` passes),
+    and, before their own work, the CLI's ``profile`` / ``benchmark``,
+    ``BenchmarkRunner.run`` and ``loop_profile.profile_loop``."""
+
+    from pyamplicol.config import ConfigurationError
+
+    evaluation = getattr(config, "evaluation", None)
+    if getattr(evaluation, "model_parameters", None) is not None:
+        raise ConfigurationError(
+            "profile and benchmark evaluate at the artifact's own model "
+            "parameters; remove evaluation.model_parameters, or evaluate "
+            "at other parameters with `pyamplicol evaluate --model-parameters`"
+        )
+
+
+def _profile_runtime(
+    artifact: os.PathLike[str] | str,
+    config: RunConfig | BenchmarkConfig | None,
+    *,
+    process: str | None = None,
+) -> Any:
+    """The runtime a profile loads from ``artifact``: ``evaluation.
+    process`` (``process`` overrides it), ``reduction``,
+    ``reduction_target``, ``reduction_unchecked``, ``lane_rescue`` and
+    ``threads``, at
+    the artifact's own model parameters (a configuration setting
+    ``evaluation.model_parameters`` is refused, ``require_artifact_
+    parameters``)."""
+
+    from pyamplicol.api import Runtime
+
+    require_artifact_parameters(config)
+    evaluation = config.evaluation if isinstance(config, RunConfig) else None
+    options: dict[str, Any] = {}
+    if evaluation is not None:
+        if evaluation.reduction is not None:
+            options["reduction"] = str(evaluation.reduction)
+        if evaluation.reduction_target is not None:
+            options["reduction_target"] = evaluation.reduction_target
+        if evaluation.reduction_unchecked:
+            options["reduction_unchecked"] = True
+        if not evaluation.lane_rescue:
+            options["lane_rescue"] = False
+        if evaluation.threads is not None:
+            options["threads"] = evaluation.threads
+    if process is None and evaluation is not None:
+        process = evaluation.process
+    return Runtime.load(
+        Path(os.fspath(artifact)).expanduser().resolve(strict=False),
+        process=process,
+        **options,
+    )
+
+
+def profile_points(
+    artifact: Path,
+    process_id: str,
+    config: RunConfig | BenchmarkConfig | None,
+) -> Momenta:
+    """The first timed points of a loop runtime profile
+    (``profile_virtual``): one distinct flat (RAMBO on diet) point per point
+    of every warm-up call and of the ``minimum_samples`` first timed calls,
+    ``batch_size x (warmup_runs + max(minimum_samples, 1))`` of them, drawn
+    by ``cli.flat_points`` with ``evaluation.phase_space``'s seed and energy
+    (point i from seed + i; without a RunConfig: its defaults, seed 1 at the
+    generation's default energy on the bound masses). ``process_id`` selects
+    the process (any selector ``Runtime.load`` accepts); the points are drawn
+    in its leg order on the masses its loaded runtime binds
+    (``_PointBatches``). A configuration setting
+    ``evaluation.model_parameters`` is refused. A profile drawing its own
+    points continues the sequence for its further calls (``_PointBatches``)."""
+
+    if isinstance(config, RunConfig):
+        bench = config.benchmark
+    else:
+        bench = config or BenchmarkConfig()
+    calls = bench.warmup_runs + max(bench.minimum_samples, 1)
+    batches = _PointBatches(
+        bench.batch_size, flat=(artifact, process_id, config), config=config
+    )
+    return tuple(point for k in range(calls) for point in batches(k))
+
+
+class _PointBatches:
+    """The batch of every profiled call: call k (warm-ups counted) takes
+    the ``batch_size`` points from k x ``batch_size`` on (``size``: the first
+    ``size`` of them), of ``points`` cycled, or of the distinct flat points
+    drawn as ``profile_points`` draws them (``flat``: the artifact, the
+    process id and the configuration, and the loaded runtime's binding,
+    ``flat_points.runtime_binding``; without one, the runtime is loaded
+    once for it, ``_profile_runtime``; point i from seed + i, drawn in
+    growing blocks as the calls need them, so every call index has the same
+    points in every profile of the same seed).
+
+    The lowest shared function of the profiled calls and of the drawn
+    points: a ``config`` setting ``evaluation.model_parameters`` is refused
+    here (``require_artifact_parameters``)."""
+
+    def __init__(
+        self,
+        batch_size: int,
+        points: Momenta | None = None,
+        *,
+        flat: tuple[Any, ...] | None = None,
+        config: RunConfig | BenchmarkConfig | None = None,
+    ) -> None:
+        require_artifact_parameters(config)
+        if flat is not None:
+            require_artifact_parameters(flat[2])
+        self.batch_size = batch_size
+        self.source: list[Any] = list(points or ())
+        self.flat = flat
+        if flat is None and not self.source:
+            raise EvaluationError("profiling needs at least one phase-space point")
+
+    def _draw(self, count: int) -> None:
+        from pyamplicol.cli.flat_points import draw_flat_points
+        from pyamplicol.config import EvaluationPhaseSpaceConfig
+
+        assert self.flat is not None
+        artifact, process_id, config, *rest = self.flat
+        if not rest:
+            # The masses the selected process binds, in its leg order: its
+            # runtime loaded once (and released), as a profile's own.
+            from pyamplicol.cli.flat_points import runtime_binding
+
+            rest = [
+                runtime_binding(_profile_runtime(artifact, config, process=process_id))
+            ]
+            self.flat = (artifact, process_id, config, *rest)
+        binding = rest[0]
+        space = (
+            config.evaluation.phase_space
+            if isinstance(config, RunConfig)
+            else EvaluationPhaseSpaceConfig()
+        )
+        # Blocks at least as large as what is held: the drawing stays a
+        # small part of the profile however many calls it makes.
+        count = max(count - len(self.source), len(self.source), self.batch_size)
+        self.source += draw_flat_points(
+            artifact,
+            process=process_id,
+            points=count,
+            seed=space.seed + len(self.source),
+            sqrt_s=space.sqrt_s,
+            cuts=space.cuts,
+            binding=binding,
+        ).as_inputs(exact=False)
+
+    def __call__(self, k: int, size: int | None = None) -> Momenta:
+        size = self.batch_size if size is None else size
+        start = k * self.batch_size
+        if self.flat is not None:
+            if len(self.source) < start + size:
+                self._draw(start + size)
+            return tuple(self.source[start : start + size])
+        source = self.source
+        return tuple(source[(start + i) % len(source)] for i in range(size))
+
+
 def profile_virtual(
     target: Any,
     config: RunConfig | BenchmarkConfig | None,
     *,
     points: Momenta | None = None,
     reduction: str | None = None,
+    on_failure: str = "return",
+    progress: Callable[[int, int], None] | None = None,
+    reference: Mapping[str, Any] | None = None,
+    artifact: os.PathLike[str] | str | None = None,
+    optimistic: bool = False,
+    monitor: Callable[[str, Mapping[str, Any]], None] | None = None,
+    warm_entry: bool = False,
+    precision: Mapping[str, Any] | None = None,
 ) -> VirtualProfileResult:
     """Profile a loop artifact path or a loaded virtual :class:`Runtime`
-    (``VirtualProfileResult``). Settings: ``benchmark.batch_size``,
-    ``warmup_runs`` and ``minimum_samples``; ``evaluation.process``,
+    (``VirtualProfileResult``) on ``points`` (default: the distinct flat
+    points of the artifact, the path or ``artifact`` for a loaded runtime,
+    ``_PointBatches``), a new batch of them every call: ``benchmark.
+    warmup_runs`` untimed calls, then at least ``minimum_samples`` timed
+    calls, more until they reach ``target_runtime`` seconds
+    (``_timed_calls``), of ``batch_size`` points each.
+    Settings: ``evaluation.process``,
     ``reduction``, ``reduction_target`` and ``reduction_unchecked`` when a path
     is loaded; ``evaluation.mu_r2`` (default: per point the squared
     invariant mass of its initial state). ``reduction`` names the backend of
-    every profiled call (the runtime's otherwise)."""
+    every profiled call (the runtime's otherwise). ``on_failure`` is the
+    timed calls' policy ("best-effort": a refused point is served, timed and
+    counted in ``best_effort_points``); ``progress(done, total)`` is called
+    after every warm-up and timed call (``total`` the calls planned so far).
+    ``optimistic``: every timed call is one fully optimistic pass, as the
+    reference's (``_reference_timing``): the unchecked reduction of the
+    backend alone ("auto" resolved, ``_single_backend``), no best-effort
+    re-evaluation (``on_failure`` "return"), no stability checks.
+    ``reference``: the ``Runtime.evaluate`` options of a reference carrier
+    (``arithmetic`` and, for arbitrary precision, ``precision``) timed after
+    the binary64 calls (``_reference_timing``); the peak RAM is the binary64
+    calls'. ``monitor(phase, payload)``: "binary64" after every binary64
+    call (``done``, ``total``, ``eta_seconds``, the timed ``walls``, the
+    running ``seconds_per_point``), "binary64-result" with the binary64
+    ``profile`` before the reference pass starts, "reference" after every
+    reference call (``_reference_timing``)."""
 
     from pyamplicol.api import Runtime
-    from pyamplicol.runtime.virtual import collected_stage_seconds, profile_stages
 
-    run = config if isinstance(config, RunConfig) else None
-    bench = run.benchmark if run is not None else config or BenchmarkConfig()
-    evaluation = run.evaluation if run is not None else None
+    # Model parameters are not applied by a profile: refused before any
+    # load (``_profile_runtime`` and ``_PointBatches`` check it too).
+    require_artifact_parameters(config)
+    bench = (
+        config.benchmark
+        if isinstance(config, RunConfig)
+        else config or BenchmarkConfig()
+    )
+    evaluation = config.evaluation if isinstance(config, RunConfig) else None
     if isinstance(target, Runtime):
         runtime = target
-        artifact = None
+        source = (
+            None
+            if artifact is None
+            else Path(os.fspath(artifact)).expanduser().resolve(strict=False)
+        )
     else:
-        artifact = Path(os.fspath(target)).expanduser().resolve(strict=False)
-        options: dict[str, Any] = {}
-        if evaluation is not None:
-            if evaluation.reduction is not None:
-                options["reduction"] = str(evaluation.reduction)
-            if evaluation.reduction_target is not None:
-                options["reduction_target"] = evaluation.reduction_target
-            if evaluation.reduction_unchecked:
-                options["reduction_unchecked"] = True
-        runtime = Runtime.load(
-            artifact,
-            process=None if evaluation is None else evaluation.process,
-            **options,
-        )
+        source = Path(os.fspath(target)).expanduser().resolve(strict=False)
+        runtime = _profile_runtime(source, config)
+    from pyamplicol.cli.flat_points import runtime_binding
+
     physics = runtime.physics
-    if points is None:
-        if artifact is None:
-            raise EvaluationError(
-                "profiling a loaded virtual runtime needs its points (points=)"
-            )
-        record = json.loads(
-            (
-                artifact / "processes" / physics.process_id / "validation-momenta.json"
-            ).read_text()
+    if points is None and source is None:
+        raise EvaluationError(
+            "profiling a loaded virtual runtime needs its points (points=) "
+            "or its artifact (artifact=)"
         )
-        points = [[entry["momentum"] for entry in point] for point in record["points"]]
-    if not points:
+    if points is not None and not points:
         raise EvaluationError("profiling needs at least one phase-space point")
-    batch = _benchmark_batch(points, bench.batch_size)
-    initial = sum(1 for leg in physics.external_particles if leg.state == "incoming")
-    scales: Any = (
-        evaluation.mu_r2
-        if evaluation is not None and evaluation.mu_r2 is not None
-        else [_initial_invariant(point, initial) for point in batch]
+    batches = _PointBatches(
+        bench.batch_size,
+        points,
+        flat=None
+        if points is not None or source is None
+        else (
+            source,
+            physics.process_id,
+            config,
+            runtime_binding(runtime),
+        ),
+        config=config,
     )
-    options = {"mu_r2": scales, "poles": "none", "on_failure": "return"}
+    initial = sum(1 for leg in physics.external_particles if leg.state == "incoming")
+    options: dict[str, Any] = {"poles": "none", "on_failure": on_failure}
+    if getattr(bench, "single_helicity", False):
+        # --single-helicity outside ``profile_loop`` (which resolves it once):
+        # the same pick, from the artifact's probe points.
+        from pyamplicol.loop_profile import single_helicity
+
+        if source is None or not isinstance(config, RunConfig):
+            from pyamplicol.api.errors import ConfigurationError
+
+            raise ConfigurationError(
+                "benchmark.single_helicity needs the artifact and a RunConfig "
+                "(its probe points' phase space)"
+            )
+        picked = single_helicity(runtime, source, config)
+        bench = replace(bench, helicity_ids=picked.ids, single_helicity=False)
+        config = replace(config, benchmark=bench)
+    # The profile's helicity selection (``benchmark.helicity_ids``: resolved
+    # IDs, ``loop_profile.profile_loop``), in every call and the warm entry.
+    options.update(_profile_helicities(bench))
+    # A measured precision other than binary64 (``loop_profile.
+    # MeasuredPrecision.options``): the same calls in its arithmetic, its
+    # batch fitted to its cost (``_fitted_calls``) unless ``fit`` is false
+    # (a --batch-size given).
+    carrier = dict(precision or {})
+    fit = bool(carrier.pop("fit", True)) and bool(carrier)
+    options.update(carrier)
     if reduction is not None:
         options["reduction"] = reduction
-    for _ in range(bench.warmup_runs):
-        runtime.evaluate(batch, **options)
+    if optimistic:
+        options["on_failure"] = "return"
+        options["reduction_unchecked"] = True
+        backend = _single_backend(runtime, reduction)
+        if backend is not None:
+            options["reduction"] = backend
+
+    def scales(batch: Momenta) -> Any:
+        if evaluation is not None and evaluation.mu_r2 is not None:
+            return evaluation.mu_r2
+        return [_initial_invariant(point, initial) for point in batch]
+
+    size = bench.batch_size
+
+    def report(
+        done: int, total: int, eta: float | None, walls: Sequence[float]
+    ) -> None:
+        if progress is not None:
+            progress(done, total)
+        if monitor is not None:
+            monitor(
+                "binary64",
+                {
+                    "done": done,
+                    "total": total,
+                    "eta_seconds": eta,
+                    "walls": list(walls),
+                    "points": size,
+                    "warmup": bench.warmup_runs,
+                    "seconds_per_point": (
+                        statistics.median(walls) / size if walls else None
+                    ),
+                },
+            )
+
+    # The binary64 phase starts before its first (warm-up) call: on an
+    # expensive process that call alone takes minutes.
+    report(0, bench.warmup_runs + max(bench.minimum_samples, 1), None, ())
+    with peak_memory() as peak:
+        # The optimistic pass's warm entry instead of its untimed warm-up
+        # point (``warm_entry``: the caller's ``profile_plan.takes_entry``),
+        # inside the peak's region as the warm-up call would be.
+        prepared = (
+            _prepared(runtime, options, options.get("reduction"))
+            if warm_entry and optimistic and bench.warmup_runs > 0
+            else None
+        )
+        # The binary64 calls' warm-ups (one fewer after the entry); the
+        # reference pass keeps its own (``_reference_timing``).
+        calls = (
+            bench
+            if prepared is None
+            else replace(bench, warmup_runs=bench.warmup_runs - 1)
+        )
+        if fit:
+            calls = _fitted_calls(runtime, batches, calls, options, scales)
+            size = calls.batch_size
+        profile = _profile_virtual_calls(
+            runtime, batches, calls, options, scales, report
+        )
+    profile = replace(profile, peak_memory=peak.result, prepared_seconds=prepared)
+    if monitor is not None:
+        monitor("binary64-result", {"profile": profile})
+    timing = None
+    scope = None if reference is None else reference.get("scope")
+
+    def drops(reference_point: float | None = None, entry: float | None = None) -> bool:
+        return scope is not None and _scope_drops(
+            profile, scope, bench.batch_size, reference_point, entry
+        )
+
+    skipped = reference is not None and drops()
+    point_seconds = None
+    if reference is not None and not skipped:
+        with peak_memory() as reference_peak:
+            timing, point_seconds = _reference_pass(
+                runtime,
+                batches,
+                bench,
+                reduction,
+                scales,
+                reference,
+                binary64=profile.seconds_per_point,
+                monitor=monitor,
+                stop=drops if scope is not None else None,
+                entry_stop=(lambda seconds: drops(entry=seconds))
+                if scope is not None
+                else None,
+            )
+        if timing is None:
+            skipped = True
+        else:
+            timing = replace(timing, peak_memory=reference_peak.result)
+    return replace(
+        profile,
+        reference=timing,
+        reference_skipped=skipped,
+        reference_point_seconds=point_seconds,
+    )
+
+
+def _profile_helicities(bench: Any) -> dict[str, Any]:
+    """The ``Runtime.evaluate`` options of a loop profile's helicity
+    selection (``benchmark.helicity_ids``), none for the helicity sum."""
+
+    ids = tuple(getattr(bench, "helicity_ids", ()) or ())
+    return {"helicities": list(ids)} if ids else {}
+
+
+def _fitted_calls(
+    runtime: Any,
+    batches: Any,
+    bench: BenchmarkConfig,
+    options: Mapping[str, Any],
+    scales: Callable[[Momenta], Any],
+) -> BenchmarkConfig:
+    """A measured precision's calls (``profile_virtual(precision=)``): its
+    one-point warm-up call measures its cost per point (untimed; after the
+    warm entry the same call, a first measured point), and the batch falls
+    to what ``target_runtime`` affords for ``minimum_samples`` calls, a
+    power of two of at most ``batch_size`` points, at least one; the
+    measuring call is its warm-up (no other: a carrier's first call at a
+    new batch size costs no more than its next, measured on gg_ggg in
+    double-double). A cheap precision keeps the batch given."""
+
+    batch = batches(0, 1)
+    begin = time.perf_counter()
+    runtime.evaluate(batch, mu_r2=scales(batch), **options)
+    per_point = time.perf_counter() - begin
+    calls = max(int(bench.minimum_samples), 1)
+    affordable = float(bench.target_runtime) / max(calls * per_point, 1e-12)
+    size = 1
+    while size * 2 <= min(int(bench.batch_size), affordable):
+        size *= 2
+    size = max(min(size, int(bench.batch_size)), 1)
+    return replace(bench, batch_size=size, warmup_runs=0)
+
+
+def _scope_drops(
+    profile: VirtualProfileResult,
+    scope: Mapping[str, Any],
+    batch: int,
+    reference_point: float | None = None,
+    entry: float | None = None,
+) -> bool:
+    """Rule B re-called by the decider's runtime timing on its own measured
+    numbers (``profile_plan.rule_b_drops``): this backend's ``Known`` from the
+    parent's (``scope["known"]``) with its measured binary64 chunk, its warm
+    entry and, after its untimed reference point, that point's seconds; a
+    reference that warms through the entry (``reference_entry``, no untimed
+    point) counts the entry's measured seconds (``entry``, none before),
+    never the cold point (m-4)."""
+
+    from pyamplicol.loops.v2.plan_export import DEFAULT_LANES
+    from pyamplicol.profile_plan import Known, lower_bound
+
+    given = dict(scope.get("known") or {})
+    known = Known(
+        point=given.get("point"),
+        chunk=profile.seconds_per_point,
+        warm=profile.prepared_seconds,
+        reference=reference_point
+        if reference_point is not None
+        else given.get("reference"),
+        start=float(given.get("start") or 0.0),
+        warm_entry=profile.prepared_seconds is not None,
+        reference_entry=bool(given.get("reference_entry")) and reference_point is None,
+        reference_warm=entry,
+    )
+    total = lower_bound(known, lanes=min(DEFAULT_LANES, max(batch, 1)), reference=True)
+    return total > float(scope["bound"])
+
+
+def one_thread_profile(
+    runtime: Any,
+    config: RunConfig,
+    *,
+    budget: float,
+    points: Momenta | None = None,
+    artifact: os.PathLike[str] | str | None = None,
+    reduction: str | None = None,
+    on_failure: str = "return",
+    optimistic: bool = False,
+    monitor: Callable[[str, Mapping[str, Any]], None] | None = None,
+) -> VirtualProfileResult:
+    """The one-thread timing beside an N-thread profile (``profile
+    --runtime-threads``): ``runtime`` loaded with its pools at one thread,
+    the same calls (the same first batches of ``batch_size`` points) after
+    one warm-up, at least one timed call, more while they fit ``budget``
+    seconds; ``monitor`` receives its events as "one-thread" (and
+    "one-thread-result")."""
+
+    bench = replace(
+        config.benchmark,
+        warmup_runs=1,
+        minimum_samples=1,
+        target_runtime=max(budget, 1e-9),
+    )
+    renamed = {"binary64": "one-thread", "binary64-result": "one-thread-result"}
+    return profile_virtual(
+        runtime,
+        replace(config, benchmark=bench),
+        points=points,
+        artifact=artifact,
+        reduction=reduction,
+        on_failure=on_failure,
+        optimistic=optimistic,
+        monitor=None
+        if monitor is None
+        else lambda kind, payload: monitor(renamed.get(kind, kind), payload),
+    )
+
+
+@contextlib.contextmanager
+def _collector_off() -> Iterator[None]:
+    """Python's cyclic garbage collector off for the block, its previous
+    state restored afterwards (also on an error or Ctrl-C)."""
+
+    enabled = gc.isenabled()
+    gc.disable()
+    try:
+        yield
+    finally:
+        if enabled:
+            gc.enable()
+
+
+def recent_rate(walls: Sequence[float], window: int = 5) -> float | None:
+    """The cost of the next call from the calls so far: the median of the
+    last ``window`` (robust to one outlier, and following a drift within a
+    few calls); None before the first."""
+
+    if not walls:
+        return None
+    return float(statistics.median(walls[-window:]))
+
+
+def _timed_calls(
+    bench: BenchmarkConfig,
+    call: Callable[[int], float],
+    progress: Callable[[int, int, float | None, Sequence[float]], None] | None = None,
+) -> list[float]:
+    """The profile protocol: ``warmup_runs`` untimed calls, then timed calls
+    until there are at least ``max(minimum_samples, 1)`` and their wall
+    times add up to ``target_runtime`` (the budget: the next call is made
+    while the timed ones are short of it). ``call(k)`` makes call k
+    (warm-ups counted) and returns its wall seconds; ``progress(done,
+    total, eta_seconds, walls)`` after each call: ``total`` the calls
+    planned from the recent calls' cost (``recent_rate``), ``eta_seconds``
+    the time the planned calls left take at that cost (None before any is
+    back), ``walls`` the timed calls' seconds so far. Python's cyclic
+    garbage collector stays out of the timed calls, as ``timeit`` keeps it
+    out: one collection before them, the collector off during each
+    (``_collector_off``; a generation-2 collection inside a call cost
+    80-120 ms on gg_zz). The timed calls' seconds."""
+
+    warmup = bench.warmup_runs
+    minimum = max(bench.minimum_samples, 1)
+    planned = warmup + minimum
+    warm: list[float] = []
+    for k in range(warmup):
+        warm.append(call(k))
+        if progress is not None:
+            # The warm-up's cost stands for the timed calls' until one is
+            # back (an upper estimate: a first call is the slowest).
+            left = planned - (k + 1)
+            progress(k + 1, planned, left * warm[-1], ())
     walls: list[float] = []
+    gc.collect()
+    while len(walls) < minimum or sum(walls) < bench.target_runtime:
+        with _collector_off():
+            walls.append(call(warmup + len(walls)))
+        rate = recent_rate(walls) or walls[-1]
+        remaining = max(bench.target_runtime - sum(walls), 0.0)
+        planned = warmup + max(minimum, len(walls) + math.ceil(remaining / rate))
+        if progress is not None:
+            progress(
+                warmup + len(walls),
+                planned,
+                (planned - warmup - len(walls)) * rate,
+                tuple(walls),
+            )
+    return walls
+
+
+def _reference_calls(
+    budget: float,
+    warmup: bool,
+    size: int,
+    call: Callable[[int, int], float],
+    progress: Callable[[int, int, float | None, Sequence[float]], None] | None,
+    prior: float | None,
+    *,
+    stop: Callable[[float], bool] | None = None,
+) -> tuple[list[float], int]:
+    """The reference pass's protocol (``_reference_timing``): one untimed
+    call of one point (``warmup``: the carrier's first call builds what it
+    builds lazily; after native's fix its size no longer matters), then
+    timed calls of one chunk, at least one, more while the next one (at the
+    recent calls' cost) fits the ``budget`` seconds. The chunk is ``size``
+    points (one SIMD chunk) unless the budget affords fewer at the cost the
+    warm-up measured: then as many as it affords, at least one. ``call(k,
+    points)`` makes call k (the warm-up first) and returns its wall seconds;
+    ``prior``: the expected seconds of one point before any call is back
+    (from the binary64 cost and a prior multiplier); ``progress`` as in
+    ``_timed_calls``. The timed calls' seconds and their points."""
+
+    def planned(walls: Sequence[float], estimate: float | None) -> int:
+        if estimate is None or estimate <= 0.0:
+            return max(len(walls), 1)
+        room = max(budget - sum(walls), 0.0)
+        return max(len(walls) + int(room // estimate), len(walls), 1)
+
+    def fitted(per_point: float | None) -> int:
+        # What the budget affords, down to a power of two (no padded lane in
+        # any carrier: binary64's chunk is one, the extended carriers run a
+        # batch in chunks of the widths of its binary digits).
+        if per_point is None or per_point <= 0.0:
+            return size
+        affords = max(1, min(size, int(budget // per_point)))
+        return 1 << (affords.bit_length() - 1)
+
+    done = 0
+    per_point = prior
+    chunk = fitted(per_point)
+    estimate = None if per_point is None else per_point * chunk
+    total = int(warmup) + planned((), estimate)
+    if progress is not None:
+        progress(0, total, None if estimate is None else total * estimate, ())
+    if warmup:
+        # A one-point call's seconds: an upper estimate of a point's (a
+        # call's fixed cost counted in full).
+        per_point = call(0, 1)
+        done = 1
+        if stop is not None and stop(per_point):
+            # The untimed point says the budget is exceeded: no timed call.
+            return [], 0
+        chunk = fitted(per_point)
+        estimate = per_point * chunk
+        total = 1 + planned((), estimate)
+        if progress is not None:
+            progress(1, total, (total - 1) * estimate, ())
+    walls: list[float] = []
+    gc.collect()
+    while not walls or (sum(walls) + (recent_rate(walls) or walls[-1]) <= budget):
+        with _collector_off():
+            walls.append(call(done + len(walls), chunk))
+        estimate = recent_rate(walls)
+        total = done + planned(walls, estimate)
+        if progress is not None:
+            progress(
+                done + len(walls),
+                total,
+                (total - done - len(walls)) * (estimate or 0.0),
+                tuple(walls),
+            )
+    return walls, chunk
+
+
+# The reference precision's cost relative to binary64 assumed before any
+# reference call is back (an ETA prior; measured: double-double x8-90,
+# arbitrary precision at 57 digits x350-1800 on gg_zz / gg_ggg).
+REFERENCE_PRIOR = {"double-double": 60.0, "arbitrary": 1000.0}
+
+
+def _reference_timing(
+    runtime: Any,
+    batches: _PointBatches,
+    bench: BenchmarkConfig,
+    reduction: str | None,
+    scales: Callable[[Momenta], Any],
+    reference: Mapping[str, Any],
+    *,
+    binary64: float | None = None,
+    monitor: Callable[[str, Mapping[str, Any]], None] | None = None,
+) -> PrecisionTiming:
+    """``_reference_pass`` without a scope: its timing."""
+
+    timing, _ = _reference_pass(
+        runtime,
+        batches,
+        bench,
+        reduction,
+        scales,
+        reference,
+        binary64=binary64,
+        monitor=monitor,
+    )
+    assert timing is not None
+    return timing
+
+
+def _reference_pass(
+    runtime: Any,
+    batches: _PointBatches,
+    bench: BenchmarkConfig,
+    reduction: str | None,
+    scales: Callable[[Momenta], Any],
+    reference: Mapping[str, Any],
+    *,
+    binary64: float | None = None,
+    monitor: Callable[[str, Mapping[str, Any]], None] | None = None,
+    stop: Callable[[float], bool] | None = None,
+    entry_stop: Callable[[float], bool] | None = None,
+) -> tuple[PrecisionTiming | None, float | None]:
+    """The reference carrier's time per point (``PrecisionTiming``): one
+    fully optimistic pass per point, the unchecked reduction of the
+    profiled backend alone (``reduction``, "auto" resolved to the runtime's
+    effective backend so that no per-point fallback or guard runs), no
+    stability checks, no rescue and no best-effort re-evaluation of a
+    refused point (``on_failure="return"``), with its own protocol
+    (``_reference_calls``): one untimed call of one point (none with
+    ``warmup_runs`` 0), then timed calls of one SIMD chunk each
+    (``reference["points"]``, default ``DEFAULT_LANES``: binary64's chunk and
+    the extended carriers' widest lane count, at most ``batch_size``), at
+    least one, more while the next fits ``reference["budget"]`` seconds
+    (default ``target_runtime``): its cost is bounded however expensive the
+    carrier. Call k takes the first points of the binary64 timing's batch
+    k. ``binary64``: the binary64 seconds per point (the ETA prior before a
+    reference call is back, with ``REFERENCE_PRIOR``); ``monitor("reference",
+    ...)`` after each call; ``stop`` after the untimed point and
+    ``entry_stop`` after the warm entry (their seconds; True: no timed
+    call)."""
+
+    from pyamplicol.loops.v2.plan_export import DEFAULT_LANES
+
+    size = int(reference.get("points") or max(min(bench.batch_size, DEFAULT_LANES), 1))
+    budget = float(reference.get("budget") or bench.target_runtime)
+    options: dict[str, Any] = {
+        "poles": "none",
+        "on_failure": "return",
+        "reduction_unchecked": True,
+        # The profile's helicity selection, as the binary64 calls'.
+        **_profile_helicities(bench),
+        **{
+            k: v
+            for k, v in reference.items()
+            if k not in ("points", "budget", "seconds_per_point", "scope", "entry")
+        },
+    }
+    backend = _single_backend(runtime, reference.get("reduction", reduction))
+    if backend is not None:
+        options["reduction"] = backend
+    reasons: dict[str, int] = {}
+    warm = bench.warmup_runs > 0
+
+    chunk = [size]
+
+    def call(k: int, points: int) -> float:
+        warmup = warm and k == 0
+        if not warmup:
+            chunk[0] = points
+        batch = batches(k, points)
+        mu_r2 = scales(batch)
+        begin = time.perf_counter()
+        result = runtime.evaluate(batch, mu_r2=mu_r2, **options)
+        wall = time.perf_counter() - begin
+        if not warmup:
+            for valid, lane in zip(result.valid, result.diagnostics, strict=True):
+                if not valid:
+                    reason = failure_reason(lane)
+                    reasons[reason] = reasons.get(reason, 0) + 1
+        return wall
+
+    arithmetic = str(reference["arithmetic"])
+    # The caller's measured cost per point (``seconds_per_point``), else the
+    # binary64 cost times the prior multiplier.
+    prior = (
+        float(reference["seconds_per_point"])
+        if reference.get("seconds_per_point") is not None
+        else None
+        if binary64 is None
+        else binary64 * REFERENCE_PRIOR.get(arithmetic, REFERENCE_PRIOR["arbitrary"])
+    )
+
+    def report(
+        done: int, total: int, eta: float | None, walls: Sequence[float]
+    ) -> None:
+        if monitor is not None:
+            monitor(
+                "reference",
+                {
+                    "done": done,
+                    "total": total,
+                    "eta_seconds": eta,
+                    "walls": list(walls),
+                    "points": chunk[0],
+                    "seconds_per_point": (
+                        statistics.median(walls) / chunk[0] if walls else None
+                    ),
+                    "estimated": not walls,
+                },
+            )
+
+    prepared = None
+    scope = reference.get("scope")
+    # With rule B open and this reference's cost unknown, its untimed point
+    # (not the entry) measures it (``stop``).
+    unknown = scope is not None and (scope.get("known") or {}).get("reference") is None
+    if warm and reference.get("entry") and not unknown:
+        # The warm entry instead of the untimed point (the caller's
+        # ``profile_plan.takes_entry``).
+        report(0, 1, prior, ())
+        prepared = _prepared(runtime, options, backend)
+        warm = prepared is None
+        # Rule B re-called with the entry's measured seconds (m-4).
+        if prepared is not None and entry_stop is not None and entry_stop(prepared):
+            return None, None
+    first: list[float] = []
+
+    def stopped(per_point: float) -> bool:
+        first.append(per_point)
+        return stop is not None and stop(per_point)
+
+    walls, size = _reference_calls(
+        budget, warm, size, call, report, prior, stop=stopped if warm else None
+    )
+    point = first[0] if first else None
+    if not walls:
+        return None, point
+    return PrecisionTiming(
+        arithmetic,
+        size,
+        len(walls),
+        int(warm),
+        size * len(walls),
+        statistics.median(walls) / size,
+        min(walls) / size,
+        max(walls) / size,
+        sum(reasons.values()),
+        tuple(sorted(reasons.items(), key=lambda item: (-item[1], item[0]))),
+        digits=cast("int | None", options.get("precision")),
+        prepared_seconds=prepared,
+    ), point
+
+
+def _prepared(
+    runtime: Any,
+    options: Mapping[str, Any],
+    backend: str | None,
+) -> float | None:
+    """The warm entry of a stream (``prepare`` of the runtime's backend: it
+    builds what the carrier's first evaluation with ``backend`` builds
+    lazily, without a point, in the unchecked mode of ``options``) in place
+    of its untimed warm-up point. Its seconds, or None when it did not run
+    (no entry, an unknown backend, or the entry failed: the point then
+    warms)."""
+
+    prepare = getattr(getattr(runtime, "_backend", runtime), "prepare", None)
+    if not callable(prepare) or backend is None:
+        return None
+    carrier = {k: options[k] for k in ("arithmetic", "precision") if k in options}
+    # A helicity selection's columns warm too (its executor, engines and row
+    # liveness, ``V2VirtualRuntime.prepare(helicities=)``).
+    if options.get("helicities"):
+        carrier["helicities"] = list(options["helicities"])
+    begin = time.perf_counter()
+    try:
+        prepare(
+            **carrier,
+            reduction=backend,
+            unchecked=bool(options.get("reduction_unchecked")),
+        )
+    except Exception:
+        return None
+    return time.perf_counter() - begin
+
+
+def _single_backend(runtime: Any, reduction: str | None) -> str | None:
+    """The one backend a reference pass runs on: ``reduction`` unless it is
+    "auto" (or None: the runtime's request), else the backend "auto"
+    resolves to on this runtime (``auto_default`` of its reduction record),
+    so that no per-point fallback or guard runs; None when it cannot be read
+    (the call keeps the runtime's request)."""
+
+    summary = getattr(getattr(runtime, "_backend", runtime), "_reduction_summary", None)
+    try:
+        record = summary() if callable(summary) else {}
+    except Exception:
+        record = {}
+    request = reduction if reduction is not None else record.get("requested")
+    if request not in (None, "auto"):
+        return str(request)
+    default = record.get("auto_default")
+    return str(default) if default else None
+
+
+def _timed_unchecked(reductions: Sequence[Any], options: Mapping[str, Any]) -> bool:
+    """Whether the timed calls reduced unchecked: the setting their lanes
+    record (``VirtualReduction.unchecked``) on the lanes served by the
+    call itself, a best-effort lane (``best_effort`` set: re-evaluated
+    unchecked whatever the call's setting) left out; the calls' own option
+    when every lane was served best-effort or none recorded one."""
+
+    own = [r for r in reductions if getattr(r, "best_effort", None) is None]
+    if own:
+        return any(bool(getattr(r, "unchecked", False)) for r in own)
+    return bool(options.get("reduction_unchecked"))
+
+
+def _native_threads(runtime: Any, collected: int | None = None) -> int | None:
+    """The native threads of a loaded v2 runtime's last call: ``collected``
+    (the latest report ``runtime.virtual.collected_stage_seconds`` saw, a
+    helicity selection's columns' too), else its executor's always-on
+    report; None when it is not reported."""
+
+    if collected is not None:
+        return collected
+    executor = getattr(getattr(runtime, "_backend", runtime), "_executor", None)
+    report = getattr(executor, "last_report", None)
+    threads = report.get("threads") if isinstance(report, Mapping) else None
+    return int(threads) if isinstance(threads, int) and threads > 0 else None
+
+
+def _profile_virtual_calls(
+    runtime: Any,
+    batches: _PointBatches,
+    bench: BenchmarkConfig,
+    options: Mapping[str, Any],
+    scales: Callable[[Momenta], Any],
+    progress: Callable[[int, int, float | None, Sequence[float]], None] | None,
+) -> VirtualProfileResult:
+    """The binary64 warm-up and timed calls of ``profile_virtual``
+    (``_timed_calls``)."""
+
+    from pyamplicol.runtime.virtual import collected_stage_seconds, profile_stages
+
+    physics = runtime.physics
     totals: dict[str, float] = {}
     failed = 0
     reasons: dict[str, int] = {}
+    served = 0
+    served_reasons: dict[str, int] = {}
+    rescued = 0
+    rescued_reasons: dict[str, int] = {}
     contribution = runtime.contribution_kind
     reductions: list[Any] = []
-    for _ in range(max(bench.minimum_samples, 1)):
-        with collected_stage_seconds(runtime) as seconds:
+    warmup = bench.warmup_runs
+    cpu_seconds = [0.0]
+    # The native threads of the latest timed call's reports.
+    reported_threads: list[int | None] = [None]
+
+    from pyamplicol.profile_plan import WARMUP_CALL_SECONDS
+
+    def call(k: int) -> float:
+        nonlocal failed, served, rescued
+        # The first ``batch_size`` points of call k's batch: a measured
+        # precision's fitted batch (``_fitted_calls``) is smaller than the
+        # batches' own, which ``batches(k)`` alone would return whole.
+        batch = batches(k, bench.batch_size)
+        mu_r2 = scales(batch)
+        if k < warmup:
+            # One point first: when a full call would cost more than
+            # WARMUP_CALL_SECONDS its first-call costs are negligible and the
+            # point is the warm-up (its cost scaled to the batch stands for
+            # the full call's), else one full call.
             begin = time.perf_counter()
-            result = runtime.evaluate(batch, **options)
+            if k == 0 and len(batch) > 1:
+                one = batch[:1]
+                runtime.evaluate(
+                    one,
+                    mu_r2=mu_r2 if not isinstance(mu_r2, list) else mu_r2[:1],
+                    **options,
+                )
+                estimate = (time.perf_counter() - begin) * len(batch)
+                if estimate > WARMUP_CALL_SECONDS:
+                    return estimate
+                begin = time.perf_counter()
+            runtime.evaluate(batch, mu_r2=mu_r2, **options)
+            return time.perf_counter() - begin
+        with collected_stage_seconds(runtime) as seconds:
+            cpu = time.process_time()
+            begin = time.perf_counter()
+            result = runtime.evaluate(batch, mu_r2=mu_r2, **options)
             wall = time.perf_counter() - begin
-        walls.append(wall)
+            cpu_seconds[0] += time.process_time() - cpu
+        if seconds is not None and seconds.threads is not None:
+            reported_threads[0] = seconds.threads
         for valid, lane in zip(result.valid, result.diagnostics, strict=True):
-            if not valid:
+            rescue = lane_rescue_reason(lane)
+            if rescue is not None:
+                rescued += 1
+                rescued_reasons[rescue] = rescued_reasons.get(rescue, 0) + 1
+            if valid:
+                continue
+            reason = failure_reason(lane)
+            if getattr(lane, "status", None) == "best-effort":
+                served += 1
+                served_reasons[reason] = served_reasons.get(reason, 0) + 1
+            else:
                 failed += 1
-                reason = failure_reason(lane)
                 reasons[reason] = reasons.get(reason, 0) + 1
         for group, value in profile_stages(seconds or {}, wall, contribution).items():
             totals[group] = totals.get(group, 0.0) + value
@@ -2923,25 +3949,67 @@ def profile_virtual(
             for lane in result.diagnostics
             if getattr(lane, "reduction", None) is not None
         )
-    count = len(batch) * len(walls)
+        return wall
+
+    walls = _timed_calls(bench, call, progress)
+    size = bench.batch_size
+    median = statistics.median(walls) / size
+    # The stages in the timed calls' shares of their total, scaled to the
+    # reported (median) time per point.
+    total = sum(totals.values())
+    scale = median / total if total > 0.0 else 0.0
     return VirtualProfileResult(
         physics.process_id,
         physics.process,
         contribution,
-        len(batch),
+        size,
         len(walls),
-        bench.warmup_runs,
-        statistics.median(walls) / len(batch),
-        min(walls) / len(batch),
-        max(walls) / len(batch),
-        {group: value / count for group, value in totals.items()},
+        warmup,
+        median,
+        min(walls) / size,
+        max(walls) / size,
+        {group: value * scale for group, value in totals.items()},
         _reduction_record(reductions),
-        any(bool(getattr(r, "unchecked", False)) for r in reductions),
+        _timed_unchecked(reductions, options),
         failed,
         failure_reasons=tuple(
             sorted(reasons.items(), key=lambda item: (-item[1], item[0]))
         ),
+        best_effort_points=served,
+        best_effort_reasons=tuple(
+            sorted(served_reasons.items(), key=lambda item: (-item[1], item[0]))
+        ),
+        lane_rescue_points=rescued,
+        lane_rescue_reasons=tuple(
+            sorted(rescued_reasons.items(), key=lambda item: (-item[1], item[0]))
+        ),
+        threads=_native_threads(runtime, reported_threads[0]),
+        cpu_per_wall=cpu_seconds[0] / sum(walls) if sum(walls) > 0.0 else None,
     )
+
+
+def lane_rescue_reason(diagnostic: Any) -> str | None:
+    """A point's lane-rescue cause from its ``VirtualLaneDiagnostic``
+    (``lane_rescue``): "reduction lanes rescued in <carrier>", the highest
+    carrier that served one of its lanes; None without a lane rescue."""
+
+    rescue = getattr(diagnostic, "lane_rescue", None)
+    if rescue is None:
+        return None
+    return f"reduction lanes rescued in {rescue.carrier}"
+
+
+def reduction_rescue(diagnostic: Any) -> tuple[int, str] | None:
+    """A point's rescue within the reduction backend from its
+    ``VirtualLaneDiagnostic`` (``reduction_rescue``: NinjaRS's cancellation
+    rescue in the checked mode): the lanes it re-reduced in a higher
+    precision over the point's evaluations, and the highest such precision;
+    None without one."""
+
+    rescue = getattr(diagnostic, "reduction_rescue", None)
+    if rescue is None:
+        return None
+    return int(rescue.count), str(rescue.precision)
 
 
 def failure_reason(diagnostic: Any) -> str:
@@ -3019,8 +4087,10 @@ def create_benchmark_backend(
 
 __all__ = [
     "BenchmarkBackend",
+    "PrecisionTiming",
     "VirtualProfileResult",
     "create_benchmark_backend",
     "is_virtual_target",
+    "profile_points",
     "profile_virtual",
 ]

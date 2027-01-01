@@ -12,8 +12,15 @@ _VERDICT_COLOURS = {
     "not applicable": "YELLOW",
     "no prediction": "YELLOW",
     "not run": "YELLOW",
+    "inconclusive": "YELLOW",
+    "vacuous": "YELLOW",
 }
-_STATUS_COLOURS = {"passed": "GREEN", "failed": "RED", "nothing checked": "YELLOW"}
+_STATUS_COLOURS = {
+    "passed": "GREEN",
+    "failed": "RED",
+    "inconclusive": "YELLOW",
+    "nothing checked": "YELLOW",
+}
 
 
 def _number(value: float | None) -> str:
@@ -21,13 +28,15 @@ def _number(value: float | None) -> str:
 
 
 def check_report_summary(report: Any, *, prettytable: Any, color: bool) -> str:
-    """The header (what was checked and how), one table per process (every
-    row: check, subject, point, deciding carrier, ratio to its bound,
-    deviation and E over the row's scale (``checks.CheckRow``), verdict,
-    fallback or reason) and the overall verdict with the exit code."""
-
-    from pyamplicol.loops.v2 import checks
-    from pyamplicol.loops.v2.induced import ESTIMATE_FACTOR
+    """The header (what was checked and how, the tolerance K), one table per
+    process (every row: check, subject, point, deciding carrier, the
+    measured R over the scale that decided (physical P or term-relative T)
+    with its R, P, E_P and T, the K it was judged with, the estimate E over
+    that scale for information
+    (``checks.CheckRow``), verdict, fallback or reason), its notices (what
+    the request leaves out, ``loops.v2.qcd_subset``), a warning line per
+    vacuous row (nothing to test) and the overall verdict with the exit
+    code."""
 
     from .summary import _paint
 
@@ -38,12 +47,10 @@ def check_report_summary(report: Any, *, prettytable: Any, color: bool) -> str:
     header.add_rows(
         (
             ("source", f"{report.source} ({report.source_kind})"),
-            ("regeneration", report.regeneration),
             (
                 "points",
                 f"{report.points} per process (seeds {report.seed} to "
-                f"{report.seed + report.points - 1}), momenta lifted to exact "
-                "conservation, mu_R^2 = s of the initial state",
+                f"{report.seed + report.points - 1})",
             ),
             (
                 "carriers",
@@ -52,15 +59,15 @@ def check_report_summary(report: Any, *, prettytable: Any, color: bool) -> str:
                 else f"{report.precision}: {report.carriers[0]}",
             ),
             (
-                "criteria",
-                f"poles: |pole - Catani| <= {checks.ESTIMATES} E + "
-                f"{checks.CATANI_FLOOR:g} |Catani| (binary64, recommended "
-                f"checks; double-double {checks.CATANI_DD_FLOOR:g} relative); "
-                "loop-induced finiteness, Ward and Goldstone probes within "
-                f"{ESTIMATE_FACTOR}x their own estimate; Born-interfered Ward: "
-                "ward.ward_row; arbitrary precision (the rung, digits derived "
-                "from the double-double shortfall) by the double-double "
-                "criterion. ratio <= 1 passes",
+                "rule",
+                "per row R < K P (R its residue, P its physical reference); a "
+                "known-zero reference R < K T (T its term scale, term-relative); "
+                "a tolerance, not a certificate"
+                + (
+                    ""
+                    if getattr(report, "tolerance", None) is None
+                    else f"; K = {report.tolerance:g}"
+                ),
             ),
             ("seconds", f"{report.seconds:.3g}"),
         )
@@ -73,9 +80,14 @@ def check_report_summary(report: Any, *, prettytable: Any, color: bool) -> str:
                 "subject",
                 "point",
                 "carrier",
-                "ratio",
-                "dev / scale",
-                "E / scale",
+                "R / scale",
+                "R",
+                "P",
+                "E_P",
+                "T",
+                "scale",
+                "K",
+                "E / S (info)",
                 "verdict",
                 "fallback / reason",
             )
@@ -111,22 +123,53 @@ def check_report_summary(report: Any, *, prettytable: Any, color: bool) -> str:
                     f"{row.carrier} ({row.digits} digits)"
                     if row.digits
                     else row.carrier or "",
-                    _number(row.ratio),
                     _number(row.deviation),
+                    _number(getattr(row, "residue", None)),
+                    _number(getattr(row, "physical", None)),
+                    _number(getattr(row, "physical_error", None)),
+                    _number(getattr(row, "terms", None)),
+                    getattr(row, "scale_by", None) or "",
+                    _number(getattr(row, "tolerance", None)),
                     _number(row.estimate),
                     verdict,
                     # An undecided row's reason holds both carriers' numbers.
                     row.reason
-                    if row.verdict == "undecided"
+                    if row.verdict in ("undecided", "inconclusive")
                     else row.fallback or row.reason or "",
                 )
             )
         blocks.append(table.get_string())
-    verdict = (
-        "PASSED"
-        if report.exit_code == 0
-        else ("FAILED" if report.exit_code == 1 else "NOTHING CHECKED")
+        for text in getattr(process, "notices", ()):
+            blocks.append(_paint(f"notice: {text}", "YELLOW", enabled=color))
+        for row in process.rows:
+            if row.verdict == "vacuous":
+                blocks.append(
+                    _paint(
+                        f"warning: {process.process}, {row.check} {row.subject}, "
+                        f"point {row.point}: {row.reason}",
+                        "YELLOW",
+                        enabled=color,
+                    )
+                )
+    verdict = {0: "PASSED", 1: "FAILED", 4: "INCONCLUSIVE"}.get(
+        report.exit_code, "NOTHING CHECKED"
     )
+    if getattr(report, "interrupted", False):
+        done = sum(
+            row.verdict not in ("not run",)
+            for process in report.processes
+            for row in process.rows
+        )
+        blocks.append(
+            _paint(
+                f"check interrupted (Ctrl-C): {done} test row(s) completed, the "
+                "rest not run (exit code 130)",
+                "YELLOW",
+                enabled=color,
+                bold=True,
+            )
+        )
+        return "\n\n".join(blocks)
     blocks.append(
         _paint(
             f"check {verdict} (exit code {report.exit_code})",

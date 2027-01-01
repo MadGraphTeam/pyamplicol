@@ -1212,6 +1212,11 @@ RELAXED = {
     # S2 soft gluon, E_g / sqrt(s) = 1e-5 (point 1): the binary64 Born itself
     # is 1.16e-11 from double-double (no estimate exists for the Born)
     "A09@soft": {"2": 1e-9},
+    # S2 collinear pair, theta = 1e-3, 1e-4, 1e-5 (points 0-2): the binary64
+    # Born alone is 1.29e-9, 5.78e-9 and 6.1e-7 from double-double (a tree in
+    # binary64 near a collinear pair; no estimate exists for the Born); its
+    # Laurent coefficients keep rule 2's bands ("2born": the Born only)
+    "A09@collinear": {"2born": 2e-6},
 }
 assert all(0 < t <= 1e-5 for rules in RELAXED.values() for t in rules.values())
 # M01: MadLoop's SubProcesses/P* of `generate p p > t t~ [virt=QCD]` on

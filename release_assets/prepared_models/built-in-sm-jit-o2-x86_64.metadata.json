@@ -4,28 +4,28 @@
     "mode": "release"
   },
   "bundle": "built-in-sm-jit-o2-x86_64.pyamplicol-model",
-  "bundle_sha256": "993f30bc2ded79ffc8b5c854cd374854bb7d8861aafb0ec33396c649c4773e07",
-  "bundle_size": 8060733,
+  "bundle_sha256": "f9d081c3dd7cf42f6b5e403f8b92d9c2c212d5a8368930e3c583df18f4ba5ccd",
+  "bundle_size": 8478070,
   "dependencies": {
     "symbolica_serialization_abi": "symbolica-bincode2-v2",
     "symbolica_version": "3.0.3",
     "symjit_application_abi": "symjit-application-storage-v4",
     "symjit_plane_application_abi": "pyamplicol-symjit-plane-application-v2",
-    "symjit_version": "2.28.3",
+    "symjit_version": "2.28.5",
     "ufo_model_loader_version": "1.0.1"
   },
   "eager_kernel_abi": "pyamplicol-eager-kernel-v1",
   "id": "built-in-sm-jit-o2",
   "jit_optimization_level": 2,
-  "kernel_count": 49,
+  "kernel_count": 51,
   "model": "built-in-sm",
   "prepared_model_bundle_schema": 1,
   "producer": {
     "compiled_model_schema": 9,
-    "model_compiler_sha256": "fd1c438318aa755abde3aa1b63df24a464145e807029c5e67a264ed1b0b7f05a",
+    "model_compiler_sha256": "385e76a6fd26ca4bf208f577bd9dcff4e23daa62b6aa2c7abde511c0e660e57c",
     "model_compiler_version": 17,
-    "model_source_digest": "ce9fe5143a60c1bbec08bf5f86acb2819d7af8f9394b4103e3d5cf7406c5fd33",
-    "package_version": "1.0.1"
+    "model_source_digest": "0e1a92263287e85d44870dd6cf516c9883d144ba3c0bf4e7ba34932a96156e16",
+    "package_version": "1.0.3"
   },
   "schema_version": 1,
   "target": {

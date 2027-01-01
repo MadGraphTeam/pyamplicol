@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: 0BSD
-"""Warnings returned alongside a result (m-lit ux-besteffort).
+"""Warnings returned alongside a result.
 
 One structure, :class:`ResultWarning`, carries every warning an operation
-returns as DATA instead of printing, logging or raising it (USER 2026-11-11:
-a Monte-Carlo run must never have its logs swamped, the caller decides):
+returns as DATA instead of printing, logging or raising it (a Monte-Carlo
+run must never have its logs swamped; the caller decides):
 
 - ``source="numerical"``: points of a virtual evaluation that no configured
   alternative served with an accepted value: ``kind="best-effort"`` (the
@@ -15,6 +15,11 @@ a Monte-Carlo run must never have its logs swamped, the caller decides):
   captured during the operation (``pyamplicol._internal.symbolica_log``):
   ``kind`` is the event's log target (e.g.
   ``"symbolica::coefficient"``, ``"UFOModelLoader"``), ``message`` its first message.
+
+- ``source="ufo-model"``: a Python warning attributed to a file of the UFO
+  model pyAmpliCol imported or compiled during the operation (e.g. Python
+  >= 3.12's ``SyntaxWarning`` for an invalid escape in a TeX name):
+  ``kind`` is the warning category, ``message`` ``file:line: text``.
 
 ``where`` names the operation (and, for captured events, the stage) the
 warning arose in. A result holds them in its ``warnings`` tuple, in
@@ -41,7 +46,7 @@ class NumericalAccuracyWarning(UserWarning):
     pyAmpliCol on its own: only a caller's ``emit_warnings()`` emits it."""
 
 
-WARNING_SOURCES = ("numerical", "symbolica", "ufo-model-loader")
+WARNING_SOURCES = ("numerical", "symbolica", "ufo-model-loader", "ufo-model")
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,7 +58,7 @@ class ResultWarning:
     and, for numerical warnings, the affected ``points`` (caller point
     indices)."""
 
-    source: Literal["numerical", "symbolica", "ufo-model-loader"]
+    source: Literal["numerical", "symbolica", "ufo-model-loader", "ufo-model"]
     kind: str
     message: str
     count: int

@@ -1,5 +1,42 @@
 {
- "date": "2026-11-11",
+ "date": "2026-11-12",
+ "provenance": {
+  "shipped": {
+   "version": "1.0.3",
+   "revision": "779f4931",
+   "dependencies": {
+    "TIRust": "bc94b496",
+    "NinjaRS": "5fe7f392",
+    "oneloopmaster": "bd703d09",
+    "Symbolica": "dfe6bd97"
+   }
+  },
+  "timed": {
+   "revision": "524e6cfa",
+   "dependencies": {
+    "TIRust": "fefb5f2b",
+    "NinjaRS": "71eddb15",
+    "oneloopmaster": "bd703d09",
+    "Symbolica": "dfe6bd97"
+   }
+  },
+  "timing_check": "the times are the same at the shipped commit (paired same-core check on two rows, B = 128: \u00d70.98 and \u00d71.01, within the timing noise), and Table 3's loop-induced agreement check is measured there.",
+  "older": [
+   {
+    "what": "Table 3's Born-interfered agreement check",
+    "date": "2026-11-08"
+   },
+   {
+    "what": "the validation of the loop-induced processes where TIRust served every point (not re-run)",
+    "date": "2026-11-08"
+   },
+   {
+    "what": "the double-double and arbitrary-precision checks of g g \u2192 a a g g, g g \u2192 h g g g, g g \u2192 h h g g and g g \u2192 z z z z (multi-hour, not re-run)",
+    "date": "2026-11-08"
+   }
+  ],
+  "source": "dependencies/manifest.json at 779f4931 and 524e6cfa (NinjaRS 71eddb15 and 5fe7f392 have the same source tree); timing check: report3 (tmp/report3/ab: 3 alternating rounds, natives loop-native-v2-slice-678c4749 and loop-native-v2-slice-779f4931); agreement check: lit-val's records re-run at 779f4931 by report3"
+ },
  "engine_revision": "524e6cfa",
  "previous_loop": "7266c160",
  "previous_engine": "c8885cc5",
@@ -1318,7 +1355,7 @@
   "what": "short attributions of the registry: a refusal attributed to the engine on loop (with its basis where it is inferred), a capability in development that no configuration generates yet, or one nobody has started, printed in Table 1 only where the most recent configuration of the row refuses or no configuration has a record (scripts/build_summary.py, main-configuration rule); short labels of records and the configuration of a development record where the record does not carry it; measured numbers never come from here",
   "notes": {
    "gg_ttxemepg_ew": {
-    "leading_colour": "refused by design: EW LC/NLC is never supported (user 2026-10-30, Q4; typed colour-declaration-coverage)",
+    "leading_colour": "refused by design: no leading-colour expansion for electroweak corrections",
     "ew_model": "loop_qcd_qed_sm_Gmu (reference/models/loop_qcd_qed_sm_Gmu_py3, msm-g1.json ew_model)"
    },
    "uux_gggg": {
@@ -1383,8 +1420,8 @@
      8
     ],
     "tolerance": 2e-08,
-    "label": "accepted (user 2026-10-25): binary64 within the estimate, DD = NJet",
-    "short": "accepted (user 2026-10-25)",
+    "label": "accepted: binary64 within the estimate, DD = NJet",
+    "short": "accepted",
     "reason": "binary64 deviations from NJet's double-double values 3.73e-8 (fixture point 4) and 2.2e-8 (point 8) at the fixture's mu_R = 1000 GeV, each within pyAmpliCol's binary64 estimate E (rotation and reduction direction); pyAmpliCol's double-double values equal NJet's double-double values at both points; at the final retime (M-LIT-a0, ca602436) the binary64 deviations are 1.5e-7 (point 4) and 2.6e-8 (point 8), still the only points above the tolerance, within E (1.5e-6 and 3.4e-7) and with pyAmpliCol's double-double values equal to NJet's: the binary64 values moved with the accepted rounding-level changes since M-SM (g1.json values_note), amplified at these conditioned points; below the user's lax precision rule (~1e-5)"
    }
   ]
@@ -1399,8 +1436,8 @@
     "configuration": "native/full",
     "revision": "524e6cfa",
     "kind": "run conditions",
-    "label": "model: the workspace's py3 G_mu copy",
-    "reason": "timed on reference/models/loop_qcd_qed_sm_Gmu_py3 (the harness's processes.json default, as at M-SM), not on the shipped patched UFO (UFOmodeldb 6ca4b120 + the user's issue-1 patch) that the M-SM campaign validated; the speed gate is taken on this timing",
+    "label": "model: unpatched G_mu UFO",
+    "reason": "timed with the benchmark tool's default copy of the loop_qcd_qed_sm_Gmu UFO model, not with the patched model that pyAmpliCol ships and validated (UFOmodeldb 6ca4b120 with fixes to an R2 coupling, the CKM matrix and a b-mass counterterm); the gate is taken on this timing",
     "source": "the final G1 re-time lit-report R3 (msm-g1.json ew_model)"
    }
   ]
@@ -2329,9 +2366,9 @@
      "tirust"
     ],
     "references": [],
-    "label": "rank > N+2 EFT row (HC_NLO_X0 or SMEFT)",
+    "label": "EFT process at loop tensor rank > N+2 (HC_NLO_X0 or SMEFT)",
     "note": "TIR-only artifact (NinjaRS refuses it typed)",
-    "untimed": "execution check only (user 2026-11-06 ~14:55): rank > N+2 has no correct R2 (no dim-8 model), so no reference, no benchmark and no timing claim; lit-eft ran it (two dim-6 insertions through TIRust)"
+    "untimed": "execution check only: no reference, benchmark or timing, since at tensor rank > N+2 the R2 terms would need a dimension-8 model, which does not exist; evaluated through TIRust with two dimension-6 insertions"
    }
   ]
  }

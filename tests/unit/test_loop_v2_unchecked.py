@@ -56,7 +56,21 @@ ALL = ("double", "double-double", "arbitrary")
 CHECK_ROWS = "TIR method-choice check rows"
 UNVERIFIED = "TIR method-choice lanes refused by their check"
 LAST_RESORT = "TIR last-resort rows"
-STRUCTURAL = "refused by the gates, then by the method choice"
+
+
+@pytest.fixture(autouse=True)
+def _without_lane_rescue(monkeypatch):
+    """These tests exercise the mechanisms behind the lane rescue (the
+    per-point fallback and its guard, best-effort values, the unchecked
+    mode against the checked one) on points whose refused lanes the lane
+    rescue would serve: they run without it, the Python runtimes by their
+    default (``lane_rescue``, ``reduction.default_lane_rescue``), the C ABI
+    handles by ``rusticol_virtual_set_lane_rescue(handle, 0)``
+    (``test_loop_v2_sdk_induced._open``)."""
+
+    from pyamplicol.loops.v2 import reduction
+
+    monkeypatch.setattr(reduction, "default_lane_rescue", lambda: False)
 
 
 def _tirust(native) -> bool:
@@ -213,16 +227,18 @@ def test_unchecked_tirust_serves_every_point_and_keeps_the_checked_values(
     aag, loop_native
 ):
     """Done 2 / 4 of lit-unchecked on g g > a a g: the checked TIRust call
-    fails points structurally ("refused by the gates, then by the method
-    choice"); with ``reduction_unchecked=True`` (load-time, the runtime's
-    default for every call) every point is served, the method choice's
+    fails points (the lanes its acceptance check refuses, the method choice's
+    refusals going through the verified last resort, m-lit tir-uuzggg);
+    with ``reduction_unchecked=True`` (load-time, the runtime's default for
+    every call) every point is served, the method choice's
     refusals by the gate-0 last resort (counted), no acceptance pass is
     computed (no check row, no lane refused by its check), and the points the
     checked call serves keep their values bitwise. ``"auto"`` under the
     setting is a pure TIRust call (every lane on TIRust, no fallback, the
-    values bitwise), explicit NinjaRS unchecked keeps NinjaRS's values (it
-    refuses nothing here), and a call's ``reduction_unchecked=False``
-    overrides the runtime's setting (the checked values and failures)."""
+    values bitwise), explicit NinjaRS unchecked keeps NinjaRS's values where
+    its checked cancellation rescue did not act, and a call's
+    ``reduction_unchecked=False`` overrides the runtime's setting (the
+    checked values and failures)."""
 
     from pyamplicol import Runtime
 
@@ -233,10 +249,10 @@ def test_unchecked_tirust_serves_every_point_and_keeps_the_checked_values(
     checked_runtime = Runtime.load(artifact, process="p")
     checked = checked_runtime.evaluate(points, reduction="tirust", **options)
     checked_counts = _counts(checked_runtime)
-    assert LAST_RESORT not in checked_counts
-    refused = [
-        p for p, lane in enumerate(checked.diagnostics) if STRUCTURAL in lane.detail
-    ]
+    # The checked call verifies what it serves (the method choice's and the
+    # verified last resort's rows): its acceptance pass ran.
+    assert checked_counts.get(CHECK_ROWS, 0) > 0, checked_counts
+    refused = [p for p, value in enumerate(checked.values) if value is None]
     assert refused, [lane.detail[:200] for lane in checked.diagnostics]
     ninjars = checked_runtime.evaluate(points, reduction="ninjars", **options)
 
@@ -260,7 +276,17 @@ def test_unchecked_tirust_serves_every_point_and_keeps_the_checked_values(
         assert lane.reduction.effective == "tirust", lane.reduction
         assert lane.reduction.fallback == "ninjars" and lane.reduction.unchecked
     explicit = runtime.evaluate(points, reduction="ninjars", **options)
-    assert repr(explicit.values) == repr(ninjars.values)
+    # Checked NinjaRS runs its cancellation rescue (python-api.md, "NinjaRS's
+    # cancellation rescue"), unchecked NinjaRS not: the values agree bitwise
+    # on the points it did not rescue; a lane whose re-reduction misses its
+    # target is refused, typed, and with the lane rescue off (this module)
+    # fails its point.
+    for p, value in enumerate(ninjars.values):
+        lane = ninjars.diagnostics[p]
+        if value is None:
+            assert "cancellation rescue" in lane.detail, lane.detail
+        elif lane.reduction_rescue is None:
+            assert repr(explicit.values[p]) == repr(value), p
     assert all(lane.reduction.unchecked for lane in explicit.diagnostics)
     again = runtime.evaluate(
         points, reduction="tirust", reduction_unchecked=False, **options

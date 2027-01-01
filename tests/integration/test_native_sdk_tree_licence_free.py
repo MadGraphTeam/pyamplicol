@@ -29,7 +29,6 @@ from __future__ import annotations
 
 import importlib.util
 import json
-import math
 import random
 import shutil
 import struct
@@ -271,6 +270,21 @@ int main(int argc, char **argv) {
     }
     status = rusticol_runtime_set_kinematics_improvement_binary64(runtime, 0);
     printf("kinematics-off %d\n", status);
+    /* The runtime-options TOML (rusticol_runtime_set_options): a tree runtime
+     * takes the two kinematics keys (a run card's other [evaluation] keys are
+     * not read) and refuses a virtual runtime's option, changing nothing. */
+    status = rusticol_runtime_set_options(runtime,
+        "[evaluation]\nkinematics_improvement_binary64 = true\nreduction = \"auto\"\n");
+    printf("options-refused %d\n", status);
+    status = rusticol_runtime_evaluate_f64(runtime, momenta, length, points, out, points);
+    emit("values-options-refused", status, out, points);
+    status = rusticol_runtime_set_options(runtime,
+        "[evaluation]\nmomenta = \"ignored.json\"\nkinematics_improvement = \"z-shift\"\n"
+        "kinematics_improvement_binary64 = true\n[model]\nsource = \"ignored\"\n");
+    printf("options-kinematics %d\n", status);
+    status = rusticol_runtime_evaluate_f64(runtime, momenta, length, points, out, points);
+    emit("values-options", status, out, points);
+    status = rusticol_runtime_set_kinematics_improvement_binary64(runtime, 0);
 
     RusticolWarmUpResult warm;
     memset(&warm, 0, sizeof warm);
@@ -699,30 +713,14 @@ assert provider.umami_free(handle) == 0
 
 
 def _rambo(rng: random.Random, energy: float) -> list[list[float]]:
-    """A massless 2 -> 3 point in the centre-of-mass frame (RAMBO)."""
+    """A massless 2 -> 3 point in the centre-of-mass frame, flat in phase
+    space (``generation.phase_space.flat_final_state``)."""
 
-    raw = []
-    for _ in range(3):
-        cos = 2.0 * rng.random() - 1.0
-        phi = 2.0 * math.pi * rng.random()
-        e = -math.log(rng.random() * rng.random())
-        sin = math.sqrt(1.0 - cos * cos)
-        raw.append([e, e * sin * math.cos(phi), e * sin * math.sin(phi), e * cos])
-    total = [sum(p[i] for p in raw) for i in range(4)]
-    mass = math.sqrt(total[0] ** 2 - total[1] ** 2 - total[2] ** 2 - total[3] ** 2)
-    boost = [-total[i] / mass for i in (1, 2, 3)]
-    gamma, scale = total[0] / mass, energy / mass
-    a = 1.0 / (1.0 + gamma)
-    final = []
-    for p in raw:
-        bq = sum(boost[i] * p[i + 1] for i in range(3))
-        final.append(
-            [scale * (gamma * p[0] + bq)]
-            + [
-                scale * (p[i + 1] + boost[i] * p[0] + a * bq * boost[i])
-                for i in range(3)
-            ]
-        )
+    from pyamplicol.generation.phase_space import flat_final_state
+
+    final = [
+        list(p) for p in flat_final_state([0.0] * 3, sqrt_s=energy, seed=rng).momenta
+    ]
     half = energy / 2.0
     return [[half, 0.0, 0.0, half], [half, 0.0, 0.0, -half], *final]
 
@@ -952,6 +950,12 @@ def test_binary64_tree_observables_need_no_symbolica_licensing(
         assert record["kinematics-refused"] == ["1"], (name, record)
         assert record["kinematics-setting"] == record["kinematics-binary64"] == ["0"]
         assert record["kinematics-off"] == ["0"]
+        # The runtime-options TOML: the same values as the setters; a refused
+        # TOML changes nothing.
+        assert record["options-refused"] == ["1"], (name, record)
+        assert record["options-kinematics"] == ["0"], (name, record)
+        assert record["values-options"] == record["values-kinematics"]
+        assert record["values-options-refused"] == record["values"]
         notes = " ".join(record["kinematics-notes"][1:])
         assert record["kinematics-notes"][0] == "0", (name, notes)
         assert (

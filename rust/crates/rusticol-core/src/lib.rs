@@ -37,12 +37,20 @@ mod metadata;
 pub mod model_proofs;
 pub mod narrow;
 pub mod pacbin;
+#[cfg(feature = "symbolica-runtime")]
+pub mod phase_space;
 pub mod recurrence;
+#[cfg(feature = "symbolica-runtime")]
+mod row_evaluator;
 pub mod scalar_primitives;
 #[cfg(feature = "symbolica-runtime")]
 pub mod source_bindings;
 #[cfg(feature = "symbolica-runtime")]
 pub mod source_scalar;
+pub mod specialization_guards;
+#[cfg(feature = "symbolica-runtime")]
+pub mod symbol_order;
+mod symjit_huge_pages;
 
 pub use artifact::{
     ArtifactKind, ArtifactManifest, ArtifactProcess, ArtifactSelection, Payload, PayloadRole,
@@ -93,18 +101,28 @@ pub use engine::{
     NativeOnTheFlyWarmUpEvent, NativeOnTheFlyWarmUpEventKind, NativeOnTheFlyWarmUpObserver,
     NativeOnTheFlyWarmUpResult, NativeOnTheFlyWarmUpStage,
 };
+#[cfg(any(feature = "f64-compiled", feature = "f64-symjit"))]
+pub use engine::{
+    RecurrenceExport, RecurrenceExportAlphaS, RecurrenceExportCrossing, RecurrenceExportCurrent,
+    RecurrenceExportHelicity, RecurrenceExportKernel, RecurrenceExportLeg,
+    RecurrenceExportMomentumTerm, RecurrenceExportParameter, RecurrenceExportProgram,
+    RecurrenceExportReduction, RecurrenceExportRun,
+};
 pub use error::{RusticolError, RusticolErrorKind, RusticolResult};
 pub use metadata::{
     ColorAccuracy, ColorComponent, ContractedColor, Coverage, ExternalParticle, Helicity,
     LcColorFlow, ModelParameter, ParameterKind, ParticleRole, ProcessPhysics, Reduction,
-    ReductionGroup, ReductionKind, SelectorCapabilities,
+    ReductionGroup, ReductionKind, SelectorCapabilities, canonical_lc_flow_word,
 };
 
 pub const PYTHON_API_VERSION: u32 = 1;
 pub const TOML_SCHEMA_VERSION: u32 = 1;
 pub const COMPILED_MODEL_SCHEMA_VERSION: u32 = 9;
 pub const PROCESS_ARTIFACT_SCHEMA_VERSION: u32 = 3;
-pub const RUNTIME_PHYSICS_SCHEMA_VERSION: u32 = 1;
+/// The physics a runtime serves: raised whenever artifacts of earlier builds
+/// may hold values this build no longer serves (the format floor: every reader
+/// refuses another number, so nothing an earlier build wrote is evaluated).
+pub const RUNTIME_PHYSICS_SCHEMA_VERSION: u32 = 2;
 pub const C_ABI_VERSION: u32 = 1;
 // The whole-state import of a Python Evaluator.save()
 // (`evaluator::backend::whole_state_for_import`) also reads Symbolica's
@@ -153,8 +171,13 @@ pub mod __private {
         crate::engine::decode_exact_evaluator_state(bytes)
     }
 
-    /// A Python `Evaluator.save()` in its canonical stored form (only the
-    /// Symbolica state its evaluator references, numbered canonically);
+    /// Symbolica's scalar evaluator over row-major batches, one row at a time.
+    #[cfg(feature = "symbolica-runtime")]
+    pub use crate::row_evaluator::RowEvaluator;
+
+    /// A Python `Evaluator.save()` in its canonical stored form (an empty
+    /// Symbolica state for an evaluator without symbolic data, else only the
+    /// state its evaluator references, numbered canonically);
     /// `None` when it already is in it (the generation writers' form,
     /// `pyamplicol.evaluators.symbolica_helpers.saved_evaluator`).
     #[cfg(feature = "symbolica-runtime")]
@@ -190,6 +213,36 @@ pub mod __private {
             crate::engine::symjit_cpu_features(),
             crate::engine::symjit_host_cpu_supported(),
         )
+    }
+
+    /// Unstable diagnostic bridge: the distinct SymJIT P-kernel applications
+    /// compiled in this process (each is compiled once and shared by every
+    /// later load of the same bytes).
+    #[doc(hidden)]
+    #[cfg(any(feature = "f64-compiled", feature = "f64-symjit"))]
+    pub fn symjit_plane_code_cache_len() -> usize {
+        crate::engine::plane_code_cache_len()
+    }
+
+    /// Unstable diagnostic bridge: the SymJIT P-kernel builds started in this
+    /// process (one per distinct application whatever the concurrency, plus
+    /// the retries of failed builds).
+    #[doc(hidden)]
+    #[cfg(any(feature = "f64-compiled", feature = "f64-symjit"))]
+    pub fn symjit_plane_code_builds() -> usize {
+        crate::engine::plane_code_builds()
+    }
+
+    /// Unstable diagnostic bridge: `rounds` SymJIT kernels compiled,
+    /// executed and dropped in turn outside the kernel cache, each on pages
+    /// an earlier one may have vacated; `(rounds, reused)` or the error of a
+    /// wrong value or of no observed reuse.
+    #[doc(hidden)]
+    #[cfg(any(feature = "f64-compiled", feature = "f64-symjit"))]
+    pub fn symjit_reused_code_pages_selftest(
+        rounds: usize,
+    ) -> crate::RusticolResult<(usize, usize)> {
+        crate::engine::reused_code_pages_selftest(rounds)
     }
 
     /// Unstable cold-path bridge: evaluate a stored complex plane application

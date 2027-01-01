@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import fields, replace
 from decimal import Decimal
 from pathlib import Path
@@ -34,6 +34,16 @@ if TYPE_CHECKING:
     from pyamplicol.models.loading import CompiledModel as _CompiledModelPayload
 
 _T = TypeVar("_T")
+
+
+def _cli_helicities(identifiers: Sequence[str]) -> list[object] | None:
+    """The ``--helicity`` selectors of a command: an integer is a zero-based
+    position, comma-separated integers one configuration's values, anything
+    else an ID (``api.services.parse_helicity_argument``)."""
+
+    from pyamplicol.api.services import parse_helicity_argument
+
+    return [parse_helicity_argument(text) for text in identifiers] or None
 
 
 class CliServices(Protocol):
@@ -119,18 +129,22 @@ def _model_source(config: RunConfig) -> ModelSource:
 
 def _process_set(config: RunConfig) -> ProcessSet:
     from pyamplicol.api import ProcessRequest, ProcessSet
+    from pyamplicol.api.requests import parse_process_requests
 
-    requests: list[ProcessRequest] = []
     errors: list[str] = []
     for index, entry in enumerate(config.process.entries):
         try:
-            requests.append(ProcessRequest.parse(entry.expression, name=entry.name))
+            ProcessRequest.parse(entry.expression, name=entry.name)
         except (TypeError, ValueError) as exc:
             errors.append(f"process.entries[{index}]: {exc}")
     if errors:
         raise ConfigurationError(errors)
     try:
-        return ProcessSet(tuple(requests))
+        return ProcessSet(
+            parse_process_requests(
+                (entry.expression, entry.name) for entry in config.process.entries
+            )
+        )
     except (TypeError, ValueError) as exc:
         raise ConfigurationError(str(exc)) from exc
 
@@ -177,16 +191,60 @@ def _log_process_syntax(resolution: ConfigResolution | None) -> None:
         return
     from pyamplicol.processes.mg5_syntax import translate_process_expression
     from pyamplicol.reporting import get_logger
+    from pyamplicol.reporting.logging import notice
 
     for entry in resolution.requested.process.entries:
         translation = translate_process_expression(entry.expression)
         if translation.translated:
-            get_logger("cli").info("process %s", translation.describe())
+            settings = "; ".join(
+                f"{path.removeprefix('process.')} {_setting_text(value)}"
+                for path, value in translation.settings.items()
+            )
+            notice(
+                get_logger("cli"),
+                "process",
+                "%s  ->  %s%s",
+                translation.source,
+                translation.expression,
+                f"  ({settings})" if settings else "",
+            )
 
 
-def _flat_points(config: RunConfig):
+def _log_generation_header(config: RunConfig) -> None:
+    """The model and the output directory of a generation, as the CLI's
+    notice lines before its progress display."""
+
+    from pyamplicol.reporting import get_logger
+    from pyamplicol.reporting.logging import notice
+
+    model = config.model
+    source = Path(str(model.source)).name if model.source is not None else "-"
+    restriction = getattr(model, "restriction", None)
+    loop_model = getattr(config.loop, "model", None)
+    scheme = getattr(getattr(loop_model, "scheme", None), "mass_scheme", None)
+    parts = [source]
+    if restriction:
+        parts.append(f"restriction {restriction}")
+    if scheme is not None:
+        parts.append(f"{scheme} scheme")
+    logger = get_logger("cli")
+    notice(logger, "model", "%s", ", ".join(parts))
+    notice(logger, "output", "%s", config.generation.output)
+
+
+def _setting_text(value: object) -> str:
+    if isinstance(value, Mapping):
+        return ", ".join(f"{key} {entry}" for key, entry in value.items())
+    if isinstance(value, (tuple, list)):
+        return ", ".join(str(item) for item in value)
+    return str(value)
+
+
+def _flat_points(config: RunConfig, binding=None):
     """The flat phase-space points of ``[evaluation.phase_space]`` for the
-    configured artifact (``cli.flat_points``)."""
+    configured artifact (``cli.flat_points``), on ``binding``'s masses (a
+    loaded runtime's, ``flat_points.runtime_binding``; None: the validation
+    record's)."""
 
     from .flat_points import draw_flat_points
 
@@ -198,7 +256,42 @@ def _flat_points(config: RunConfig):
         points=space.points,
         seed=space.seed,
         sqrt_s=space.sqrt_s,
+        cuts=space.cuts,
+        binding=binding,
     )
+
+
+def _with_evaluation_progress(
+    progress: ProgressSink, points: int, operation: Callable[..., _T]
+) -> Callable[..., _T]:
+    """``operation`` (one evaluation call over every point) reported to
+    ``progress`` as one task with its elapsed time."""
+
+    def run(*args: object, **kwargs: object) -> _T:
+        task = "evaluate-points"
+        started = time.perf_counter()
+        progress.emit(
+            ProgressStart(
+                task,
+                f"Evaluating {points} point(s)",
+                details={"step": f"evaluating {points} point(s)"},
+            )
+        )
+        success = False
+        try:
+            result = operation(*args, **kwargs)
+            success = True
+            return result
+        finally:
+            progress.emit(
+                ProgressEnd(
+                    task,
+                    success=success,
+                    elapsed_seconds=time.perf_counter() - started,
+                )
+            )
+
+    return run
 
 
 def _virtual_artifact_hint(path: Path) -> bool:
@@ -240,6 +333,7 @@ def _load_process_output(
         ProgressEnd(
             task_id,
             elapsed_seconds=time.perf_counter() - started,
+            details={"keep": True},
         )
     )
     return result
@@ -414,6 +508,7 @@ class DefaultCliServices:
             raise ConfigurationError("generate requires generation.output")
         processes = _process_set(config)
         _log_process_syntax(self._resolution)
+        _log_generation_header(config)
         return Generator(
             config=self._generation_config(config), progress=progress
         ).generate(
@@ -448,6 +543,8 @@ class DefaultCliServices:
     def evaluate(self, config: RunConfig, progress: ProgressSink) -> object:
         from pyamplicol.api import Runtime
 
+        from .flat_points import runtime_binding
+
         if config.evaluation.artifact is None:
             raise ConfigurationError("evaluate requires evaluation.artifact")
         artifact = config.evaluation.artifact
@@ -480,11 +577,14 @@ class DefaultCliServices:
             or evaluation.reduction is not None
             or evaluation.reduction_target is not None
             or evaluation.reduction_unchecked
+            or not evaluation.lane_rescue
+            or evaluation.threads is not None
             or v2_options
         ):
             raise ConfigurationError(
                 "arithmetic, mu_r2, r2_strategy, poles, stability checks, "
-                "reduction and on_failure options require a virtual artifact; "
+                "reduction, --no-lane-rescue, threads and on_failure options "
+                "require a virtual artifact; "
                 "tree precision is selected with --precision"
             )
         parameters: ModelParameters | None = None
@@ -495,28 +595,6 @@ class DefaultCliServices:
             if not isinstance(raw_parameters, Mapping):
                 raise ConfigurationError("model parameter JSON must be an object")
             parameters = cast("ModelParameters", raw_parameters)
-        flat = None
-        if config.evaluation.momenta is None:
-            # Flat phase-space points ([evaluation.phase_space]).
-            flat = _flat_points(config)
-            momenta: object = flat.as_inputs(exact=exact_inputs)
-        else:
-            momenta = _read_json(config.evaluation.momenta, exact=exact_inputs)
-        if not isinstance(momenta, list):
-            raise ConfigurationError("momenta JSON must be a point list")
-        scales: ScalarInput | list[ScalarInput] | None = evaluation.mu_r2
-        if flat is not None and scales is None and evaluation.mu_r2_file is None:
-            # The flat points' default scale: s of each point.
-            scales = cast("list[ScalarInput]", flat.mu_r2())
-        if evaluation.mu_r2_file is not None:
-            raw_scales = _read_json(evaluation.mu_r2_file, exact=True)
-            if not isinstance(raw_scales, list):
-                raise ConfigurationError("mu_r2 JSON must be a per-point scale list")
-            scales = cast("list[ScalarInput]", raw_scales)
-        if virtual and scales is None:
-            raise ConfigurationError(
-                "virtual evaluation requires --mu-r2 or --mu-r2-file"
-            )
 
         # The kinematics improvement (m-lit lit-psimprove): load-time
         # defaults of the runtime, set only when given.
@@ -550,6 +628,12 @@ class DefaultCliServices:
                         if evaluation.reduction_unchecked
                         else {}
                     ),
+                    **({} if evaluation.lane_rescue else {"lane_rescue": False}),
+                    **(
+                        {}
+                        if evaluation.threads is None
+                        else {"threads": evaluation.threads}
+                    ),
                     **kinematics,
                 )
             return Runtime.load(
@@ -559,14 +643,50 @@ class DefaultCliServices:
                 **kinematics,
             )
 
+        def point_inputs(runtime: Runtime | None) -> tuple[object, object]:
+            """The momenta and scales of the call: the momenta file's, read
+            and checked before the load, else flat phase-space points
+            ([evaluation.phase_space]) on the masses the loaded runtime
+            binds (its model parameters applied;
+            ``flat_points.runtime_binding``)."""
+
+            flat = None
+            if config.evaluation.momenta is None:
+                flat = _flat_points(config, binding=runtime_binding(runtime))
+                momenta: object = flat.as_inputs(exact=exact_inputs)
+            else:
+                momenta = _read_json(config.evaluation.momenta, exact=exact_inputs)
+            if not isinstance(momenta, list):
+                raise ConfigurationError("momenta JSON must be a point list")
+            scales: ScalarInput | list[ScalarInput] | None = evaluation.mu_r2
+            if flat is not None and scales is None and evaluation.mu_r2_file is None:
+                # The flat points' default scale: s of each point.
+                scales = cast("list[ScalarInput]", flat.mu_r2())
+            if evaluation.mu_r2_file is not None:
+                raw_scales = _read_json(evaluation.mu_r2_file, exact=True)
+                if not isinstance(raw_scales, list):
+                    raise ConfigurationError(
+                        "mu_r2 JSON must be a per-point scale list"
+                    )
+                scales = cast("list[ScalarInput]", raw_scales)
+            if virtual and scales is None:
+                raise ConfigurationError(
+                    "virtual evaluation requires --mu-r2 or --mu-r2-file"
+                )
+            return momenta, scales
+
+        if config.evaluation.momenta is not None:
+            momenta, scales = point_inputs(None)
         runtime = _load_process_output(artifact, progress, load_runtime)
+        if config.evaluation.momenta is None:
+            momenta, scales = point_inputs(runtime)
         if requests is not None:
             if virtual:
                 return runtime.evaluate_correlated_many(
                     cast("Momenta", momenta),
                     requests,
                     precision=evaluation.precision,
-                    helicities=evaluation.helicity_ids or None,
+                    helicities=_cli_helicities(evaluation.helicity_ids),
                     mu_r2=scales,
                     on_failure=evaluation.on_failure,
                     **v2_options,
@@ -575,7 +695,7 @@ class DefaultCliServices:
                 cast("Momenta", momenta),
                 requests,
                 precision=evaluation.precision,
-                helicities=evaluation.helicity_ids or None,
+                helicities=_cli_helicities(evaluation.helicity_ids),
                 arithmetic=evaluation.arithmetic,
             )
         if evaluation.orders:
@@ -590,7 +710,7 @@ class DefaultCliServices:
                 return runtime.evaluate_orders(
                     cast("Momenta", momenta),
                     precision=evaluation.precision,
-                    helicities=evaluation.helicity_ids or None,
+                    helicities=_cli_helicities(evaluation.helicity_ids),
                     color_flows=evaluation.color_flow_ids or None,
                     mu_r2=scales,
                     on_failure=evaluation.on_failure,
@@ -599,49 +719,70 @@ class DefaultCliServices:
             return runtime.evaluate_orders(
                 cast("Momenta", momenta),
                 precision=evaluation.precision,
-                helicities=evaluation.helicity_ids or None,
+                helicities=_cli_helicities(evaluation.helicity_ids),
                 color_flows=evaluation.color_flow_ids or None,
             )
-        operation = (
-            runtime.evaluate_resolved if evaluation.resolved else runtime.evaluate
-        )
+        options: dict[str, object] = {
+            "precision": evaluation.precision,
+            "helicities": _cli_helicities(evaluation.helicity_ids),
+            "color_flows": evaluation.color_flow_ids or None,
+        }
+        per_point: dict[str, Sequence[object]] = {}
         if virtual:
-            return operation(
-                cast("Momenta", momenta),
-                precision=evaluation.precision,
-                helicities=evaluation.helicity_ids or None,
-                color_flows=evaluation.color_flow_ids or None,
-                mu_r2=scales,
-                on_failure=evaluation.on_failure,
-                **v2_options,
+            options.update(on_failure=evaluation.on_failure, **v2_options)
+            if isinstance(scales, list) and len(scales) == len(momenta):
+                per_point["mu_r2"] = scales
+            else:
+                options["mu_r2"] = scales
+        if evaluation.resolved:
+            operation = _with_evaluation_progress(
+                progress, len(momenta), runtime.evaluate_resolved
             )
-        return operation(
-            cast("Momenta", momenta),
-            precision=evaluation.precision,
-            helicities=evaluation.helicity_ids or None,
-            color_flows=evaluation.color_flow_ids or None,
-        )
+            return operation(cast("Momenta", momenta), **per_point, **options)
+        # On a live progress display, successive calls over the points:
+        # progress per point and, on Ctrl-C, the tables of the points done
+        # (``partial_evaluation``; a few per cent of extra time for the
+        # calls' fixed cost). Otherwise one call, as the Python API.
+        if getattr(progress, "live", False):
+            from .partial_evaluation import evaluate_in_chunks
+
+            return evaluate_in_chunks(
+                progress, runtime.evaluate, momenta, per_point, options
+            )
+        operation = _with_evaluation_progress(progress, len(momenta), runtime.evaluate)
+        return operation(cast("Momenta", momenta), **per_point, **options)
 
     def benchmark(self, config: RunConfig, progress: ProgressSink) -> object:
         from pyamplicol.api import BenchmarkRunner
+        from pyamplicol.loop_profile import one_core
 
         if config.evaluation.artifact is None:
             raise ConfigurationError("benchmark requires an artifact target")
+        # Every time a profile prints is that of one core (a Monte Carlo
+        # worker's): the pools this process starts run one thread each.
+        one_core()
+        from pyamplicol.benchmarking import require_artifact_parameters
+
+        # (Before the flat points: their masses would be the artifact's.)
+        require_artifact_parameters(config)
         points = None
         if config.evaluation.momenta is not None:
             raw_points = _read_json(config.evaluation.momenta)
             if not isinstance(raw_points, list):
                 raise ConfigurationError("momenta JSON must be a point list")
             points = raw_points
-        else:
-            # Flat phase-space points ([evaluation.phase_space]).
-            points = _flat_points(config).as_inputs(exact=False)
         if _virtual_artifact_hint(config.evaluation.artifact):
             # A loop artifact: both reduction backends side by side, the
-            # runtime and/or the stability statistics (``loop_profile``).
+            # runtime and/or the stability statistics (``loop_profile``;
+            # without --momenta it draws its own distinct flat points).
             from pyamplicol.loop_profile import profile_loop
 
-            return profile_loop(config.evaluation.artifact, config, points=points)
+            return profile_loop(
+                config.evaluation.artifact, config, points=points, progress=progress
+            )
+        if points is None:
+            # Flat phase-space points ([evaluation.phase_space]).
+            points = _flat_points(config).as_inputs(exact=False)
         return BenchmarkRunner(config=config, progress=progress).run(
             config.evaluation.artifact,
             points=points,
@@ -671,6 +812,15 @@ class DefaultCliServices:
                 Literal["auto", "double", "double-double"], str(config.check.precision)
             ),
             model=config.check.model,
+            sqrt_s=config.check.sqrt_s,
+            arbitrary_digits=config.check.arbitrary_digits,
+            tolerance=config.check.tolerance,
+            cuts=config.evaluation.phase_space.cuts,
+            kinematics_improvement=config.evaluation.kinematics_improvement,
+            kinematics_improvement_binary64=(
+                config.evaluation.kinematics_improvement_binary64
+            ),
+            reduction_target=config.evaluation.reduction_target,
             source=None if self._card is None else str(self._card),
             progress=progress,
         )
@@ -716,7 +866,11 @@ class DefaultCliServices:
 
     def model_compile(self, config: RunConfig, progress: ProgressSink) -> object:
         if config.generation.output is None:
-            raise ConfigurationError("model compile requires generation.output")
+            raise ConfigurationError(
+                "model compile requires generation.output: where to write the "
+                "compiled model (--set generation.output=PATH, or [generation] "
+                "output in the card)"
+            )
         requested_output = config.generation.output
         prepared_output = requested_output.name.lower().endswith(".pyamplicol-model")
         default_evaluator = EvaluatorConfig()
@@ -753,7 +907,9 @@ class DefaultCliServices:
             "capabilities": dict(compiled.capabilities),
         }
         if not prepared_output:
-            output = compiled.write(requested_output)
+            from pyamplicol.api.models import _write_compiled_model
+
+            output = _write_compiled_model(compiled.write, requested_output)
             result["output"] = str(output)
             return result
 
@@ -837,73 +993,51 @@ class DefaultCliServices:
         if not config.process.entries:
             raise ConfigurationError("model processes requires a process request")
 
-        from pyamplicol.processes.conservation import conserved_charges
-        from pyamplicol.processes.model import (
-            ModelParticleCatalog,
-            build_model_process_ir,
-            expand_model_processes,
-        )
+        from pyamplicol.generation.process_listing import list_request_processes
 
-        compiled = _compile_configured_model(config, require_supported=True)
-        charges = conserved_charges(compiled.ir)
-        catalog = ModelParticleCatalog(
-            compiled.ir.name,
-            compiled.ir.particles,
-            compiled.ir.parameters,
+        # The processes a generation of the request stores, from the
+        # generator's own expansion and filters (tree or one loop).
+        return list_request_processes(
+            self._generation_config(config), _process_set(config)
         )
-        multiparticles = {
-            **catalog.default_multiparticles(),
-            **config.process.multiparticles,
-        }
-        entries: dict[str, dict[str, object]] = {}
-        for entry in config.process.entries:
-            request = entry.expression
-            for process in expand_model_processes(
-                request,
-                catalog,
-                multiparticles=multiparticles,
-                charges=charges,
-            ):
-                process_ir = build_model_process_ir(
-                    process,
-                    compiled.ir,
-                    color_accuracy=config.color.accuracy,
-                )
-                entries.setdefault(
-                    process_ir.key,
-                    {
-                        "key": process_ir.key,
-                        "process": process_ir.process,
-                        "ir": process_ir.to_json_dict(),
-                    },
-                )
-        concrete = list(entries.values())
-        return {
-            "available": True,
-            "model": compiled.name,
-            "model_source": dict(compiled.source),
-            "requests": [entry.expression for entry in config.process.entries],
-            "default_key": concrete[0]["key"] if concrete else None,
-            "n_entries": len(concrete),
-            "multiparticles": {
-                name: list(values) for name, values in sorted(multiparticles.items())
-            },
-            "entries": concrete,
-        }
 
     def group_processes(self, config: RunConfig, progress: ProgressSink) -> object:
-        del progress
         if config.evaluation.artifact is None:
             raise ConfigurationError("group-processes requires an artifact")
 
         from pyamplicol.api.process_groups import group_processes
-
-        return group_processes(
-            config.evaluation.artifact,
-            analysis=str(config.process.analyze_process_groups),
-            only_unit_multiplier=config.process.only_unit_multiplier,
-            consider_charge_conjugation=config.process.consider_charge_conjugation,
+        from pyamplicol.generation.progress import (
+            GenerationHistory,
+            GenerationPhaseReporter,
         )
+
+        artifact = config.evaluation.artifact
+        reporter = GenerationPhaseReporter(progress)
+        reporter.start_generation(
+            total=1,
+            details={},
+            signature=GenerationHistory.signature_of(
+                "group-processes",
+                str(Path(artifact).expanduser().resolve()),
+                config.process,
+            ),
+            description="Grouping processes",
+        )
+        try:
+            with reporter.phase("analysis", "Analysing the process groups"):
+                result = group_processes(
+                    artifact,
+                    analysis=str(config.process.analyze_process_groups),
+                    only_unit_multiplier=config.process.only_unit_multiplier,
+                    consider_charge_conjugation=(
+                        config.process.consider_charge_conjugation
+                    ),
+                )
+        except BaseException as error:
+            reporter.finish_generation(success=False, message=str(error))
+            raise
+        reporter.finish_generation()
+        return result
 
 
 __all__ = ["CliServices", "DefaultCliServices", "dispatch"]

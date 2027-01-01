@@ -1,71 +1,59 @@
 # Dependency Modes
 
-The `loop` development branch integrates Rust Symbolica 3.0.2, Numerica and
-Graphica from symbolica-dev/symbolica's `community` branch `36cbac3a` (main
-`9de26e4e` plus the author's merged commits) with one consolidated upstream
-pull request on top: batched evaluation (`BatchExpressionEvaluator`),
-`DualNumber` component views, saved evaluators that hold only the state
-they reference, correct complex-modulus derivatives in Dual domains,
-deterministic signs of integer polynomial factors, polynomial exponents
-bounded by the i32 conversion range, a journaled conditional cache in the
-direct evaluator translator (no cache copy per `if` arm; the generated
-instructions are unchanged) and native Python `ComplexFloat` operands taken
-at the more precise component's precision
-([symbolica-dev/symbolica#163](https://github.com/symbolica-dev/symbolica/pull/163),
-base `community`; its nine commits also apply cleanly on `main`). The pinned
-revision is the PR head
-[`dfe6bd97`](https://github.com/ValentinHirschi/symbolica/commit/dfe6bd97b974b1028dc63071ea165136cd2b0ef5)
-(branch `loop_me_pyamplicol` of ValentinHirschi/symbolica).
-Upstream `main` alone does not build the workspace: NinjaRS and
-`rusticol-core` / `loop-reduction` use the batched evaluator, NinjaRS the
-`DualNumber` trait, and NinjaRS's rank n+2 Dual derivatives need the
-complex-modulus fix, and NinjaRS's determinism test the deterministic factor
-signs; the Python Community modules (FeynKit, HepKit) need the `community`
-branch's `symbolica::utils::resources`. The pin moves to upstream once the PR
-is merged. NinjaRS (`71eddb15`: the box mu-expansion's conditioning bound on main
-`98e223da` = main `b3a29c85`, PR #14, its 0BSD relicence and the re-pins of its
-manifests on this revision and oneloopmaster `bd703d09`) pins the same
-revision, as does oneloopmaster (main `bd703d09`) in its own standalone `[patch]`,
-which only applies when it is the root workspace. There
-is no alphal00p Symbolica fork in the graph (`cargo tree -i symbolica` lists one
-source, and `cargo tree -i oneloop` one oneloop). SymJIT stays 2.28.3. These
-pins are recorded by Cargo. This is a source integration, with Rust 1.96 or
-newer required; the git `[patch]` still fails the published-crate gate, so the
-branch is not publishable until the PR is in a Symbolica release.
+The native code links these Git sources at exact revisions, recorded in the
+`Cargo.toml` files and in `Cargo.lock`:
 
-TIRust ([huashengshao/TIRust](https://github.com/huashengshao/TIRust), crates
-`iregi-rust` and `iregi-masters`, pinned to a commit of its main after its one
-history rewrite) is one more git source, linked by the cargo feature `tir`, a
-default feature of every crate that links it (`--no-default-features` builds
-without it). Its crates require `symbolica = "3.0"` and the oneloop revision
-and features pinned here, so the root `[patch]` and oneloop pin serve them
-(one source each, unchanged feature sets). Like the NinjaRS and oneloopmaster
-pins it is a git source for the publication gate.
+| Source | Revision | Crates |
+| --- | --- | --- |
+| `symbolica-dev/symbolica`, `community` branch | `d0424f9e` | Symbolica 3.0.2, Numerica 3.1.0, Graphica 3.0.1 |
+| `alphal00p/ninjars` | `d58aa96f` | NinjaRS |
+| `alphal00p/oneloopmaster` | `a4b16f70` | the master integrals |
+| `huashengshao/TIRust` | `c9c4d126` | `iregi-rust`, `iregi-masters` |
+| `ValentinHirschi/gammaloop` | `ea3faaae` | FeynKit and Spenso |
+| `symbolica-dev/symbolica-typst-plugin` | `57b7455b` | the Typst plugin of Symbolica |
+
+The root `[patch.crates-io]` selects the Symbolica revision for every crate, so
+`cargo tree -i symbolica` lists one source, as do `numerica`, `graphica`,
+`oneloop` and `spenso`. NinjaRS, oneloopmaster and TIRust pin the same revision in
+their own `[patch]`, which applies only when they are the root workspace. The
+Python Community modules (FeynKit, HepKit) need the `community` branch's
+`symbolica::utils::resources`, so Symbolica's `main` alone is not the target.
+Numerica 3.1 moved `conj` into its numeric trait, which GammaLoop's Spenso
+implements: the `gammaloop` revision is `alphal00p/gammaloop` `d1904bf2` with that
+one change, the revision NinjaRS pins. SymJIT 2.28.5 comes from crates.io. Rust
+1.96 or newer is required.
+
+TIRust is linked by the cargo feature `tir`, a default feature of the loop crates,
+`rusticol-capi` and `rusticol-python` (`--no-default-features` builds without it). Its crates require
+`symbolica = "3.0"` and the oneloop revision and features pinned here.
 
 The published Python/Community distribution is pinned to **3.0.3**, which the
-author builds from the same `community` branch (without the PR); its
-`Evaluator.save()` envelope is the one the native reads. 3.0.2's raw-bincode
-saves are refused: Symbolica 3.0.2 changed the saved-evaluator and expression
-export formats, so the serialization ABI is `symbolica-bincode2-v2` and every
-stored evaluator state was regenerated.
-Without the PR, 3.0.3 saves the producer's whole Symbolica state: after a
-loop_sm compile about 20-30 MB per evaluator, depending on every symbol the
-Python process ever created. Stored as such, a u u~ > d d~ g loop artifact
-took 4.7 GB instead of 5.5 MB and 29 s instead of 0.3 s to load. And any
-save, the PR's included, numbers the symbols it references by the producer's
-registry, so its bytes depended on the order in which the process created
-namespaces and symbols (a cold or a warm model cache gave different
-`parameters.bin`). Every generation writer therefore stores
-`symbolica_helpers.saved_evaluator`, the native's canonical form
-(`rusticol-core` `canonical_saved_evaluator`): only the symbols the evaluator
-references (a whole state is cut with `State::export_symbols`, the form the
-PR's save writes), their records ordered by name and numbered 0, 1, ...; the
-payload is kept byte for byte (it names its symbols by definition, so the
-numbering only maps the state), and the result must decode to the same
+author builds from the `community` branch. Its `Evaluator.save()` writes
+envelope version 1 (the native-code flag, always a Symbolica state, then the
+bincode payload); the Community build of this revision writes version 2
+(`c9406581`: a flag whether a state follows, and a state only for an
+evaluator with symbolic data, i.e. non-built-in functions or tags). The native
+reads both. 3.0.2's raw-bincode saves are refused: Symbolica 3.0.2 changed the
+saved-evaluator and expression export formats, so the serialization ABI is
+`symbolica-bincode2-v2`.
+Both producers save the process's whole Symbolica state when they save one:
+after a loop_sm compile about 20-30 MB per evaluator, depending on every
+symbol the Python process ever created. Stored as such, a u u~ > d d~ g loop
+artifact took 4.7 GB instead of 5.5 MB and 29 s instead of 0.3 s to load. And
+a producer numbers the symbols it references by its registry, so its bytes
+depended on the order in which the process created namespaces and symbols (a
+cold or a warm model cache gave different `parameters.bin`). Every generation
+writer therefore stores `symbolica_helpers.saved_evaluator`, the native's
+canonical form (`rusticol-core` `canonical_saved_evaluator`), always envelope
+version 1, which every Python Symbolica since 3.0.3 loads (PyPI 3.0.3 does
+not read version 2): an evaluator without symbolic data (Symbolica's
+`uses_symbolic_state`) keeps an empty partial state; otherwise only the
+symbols the evaluator references (cut from a whole state by
+`export_referenced_symbols`), their records ordered by name and numbered 0,
+1, ...; the payload is kept byte for byte (it names its symbols by definition,
+so the numbering only maps the state), and the result must decode to the same
 evaluator. The stored bytes then depend on the evaluator alone, not on the
-producer nor on the process history (loop artifacts generated with PyPI 3.0.3
-and with the Community build, the EW self-test included, are byte-identical
-but for `artifact.json`'s creation time and stage timings). A section whose symbol data embeds an expression keeps its
+producer nor on the process history. A section whose symbol data embeds an expression keeps its
 numbering (the expression carries it; no pyAmpliCol evaluator references such
 a symbol). Generation imports each whole state once into the native: a symbol
 whose definition differs from the native's (the Community modules carry
@@ -77,18 +65,11 @@ native gave it; the extension routes Symbolica's diagnostics to standard error
 (`rusticol_core::diagnostics`, installed at import), so they never mix with a
 program's standard output (`pyamplicol self-test --json`).
 
-The development Python kernel is a release build of the Community recipe
-(symbolica-community `39b556c7`, the 3.0.3 recipe, unmodified) with only its
-`[patch]` moved to `dfe6bd97`: `builds/community-release-python-dfe6bd97`
-(wheel `builds/community-release-wheels-dfe6bd97/`, sha256 `872434c3…`;
-recipe in `BUILD-INFO.json`). Native and Python therefore share one Symbolica
-revision.
-
 pyAmpliCol defaults to published runtime dependencies and release-mode native
 builds. Historical pinned-source candidate machinery is retained, but its
 upstream pins need a coherent update before use with the current tensor APIs.
 Release mode uses Python Symbolica **3.0.3** (Rust kernel 3.0.2) and SymJIT
-**2.28.3** (`release-lock.toml`). Historical candidate mode retains Symbolica
+**2.28.5** (`release-lock.toml`). Historical candidate mode retains Symbolica
 **3.0.0** and SymJIT **2.26.0** (`contributor-lock.toml`), so the two locks pin
 different versions; version numbers alone do not establish Python API
 compatibility. Candidate builds do not
@@ -99,12 +80,10 @@ relabel dependency versions or modify upstream source files.
 `just dev-install` uses pip to resolve the Python runtime dependencies declared
 in the root `pyproject.toml`, then replaces published Symbolica and
 ufo-model-loader without resolving dependencies again. This replaces older
-source candidates reporting the same version. The upcoming release requires
-ufo-model-loader 1.0.0, which is not yet published. Until publication, explicitly
-supply the locally built loader wheel for contributor validation:
+source candidates reporting the same version:
 
 ```console
-just dev-install --loader-wheel /path/to/ufo_model_loader-1.0.0-py3-none-any.whl
+just dev-install
 PYTHON=.venv/bin/python just dev-test
 ```
 
@@ -113,7 +92,7 @@ is an explicit dependency-development override. Native build and staging use
 the existing release-mode workflow. Building a new release wheel requires a
 clean Git checkpoint and complete release assets; published-dependency mode
 does not relax publication guards. For dirty development checkouts,
-`--wheel-directory PATH` reuses an already-built compatible release wheel, or
+`--allow-dirty` builds a wheel marked non-publishable, `--wheel-directory PATH` reuses an already-built compatible release wheel, or
 `--dependencies-only` skips the project build and staging while leaving the
 existing native runtime untouched. `--no-build` also skips runtime dependency
 installation.
@@ -125,18 +104,17 @@ The developer dashboard retains its pinned Ratatui 0.4.2 build and FFI checkout
 in both lanes; it is not a core runtime dependency.
 
 Release-equivalent builds use exact versions. `release-lock.toml` records Rust
-Symbolica 3.0.2 and SymJIT 2.28.3, and `Cargo.lock` records their resolution:
+Symbolica 3.0.2 and SymJIT 2.28.5, and `Cargo.lock` records their resolution:
 SymJIT from the registry with its checksum; Symbolica, Numerica and Graphica
-from `dfe6bd97` (the PR head above) through the root `Cargo.toml`'s
-`[patch.crates-io]`, the source patch that still fails the published-crate gate
-(see above). The ordinary locked Cargo build is the dependency check; no
-release-only source projections are needed.
+from `d0424f9e` (the `community` revision above) through the root `Cargo.toml`'s
+`[patch.crates-io]`, and the other Git sources at the revisions above. The ordinary locked Cargo build is the check of the sources, the six Git ones
+included; no release-only source projections are needed. The release gate,
+`tools/release/check_dependencies.py`, checks that the Python pins of
+`pyproject.toml` are exact and equal the lock's, that `Cargo.lock` and the manifests
+resolve the lock's Symbolica and SymJIT versions, and the pinned toolchain.
 
-Python Symbolica 3.0.3 is published on PyPI; its wheels are recorded in
-`python-runtime-lock.toml`. The required ufo-model-loader 1.0.0
-entry has no published wheel recorded in `python-runtime-lock.toml` yet. After
-the loader is uploaded, record its official PyPI wheel metadata before running
-the final release gates. A local wheel is not a published runtime-lock artifact.
+Python Symbolica 3.0.3 and ufo-model-loader 1.0.1 are published on PyPI and pinned
+in `pyproject.toml` and `release-lock.toml`.
 Successful candidate builds do not establish release availability or make
 candidate artifacts publishable.
 
@@ -166,7 +144,7 @@ is not a working current-source setup route. The retained pin table is:
 | SymJIT 2.26.0 | `siravan/symjit-crate` | `530304a07d1be6d5abc80291aa5e92cf28ac5546` |
 | GammaLoop, including Spenso/Idenso/Vakint | `alphal00p/gammaloop`, `main` | `312cf6aaf4cd1414f6742ad87ce39922c497a0b6` |
 | symbolica-integrate 2.0.1 | `symbolica-dev/symbolica-integrate`, `main` | `716354a07f2660b38390c95702aa617d1f9472c7` |
-| ufo-model-loader 0.1.8 | `alphal00p/ufo_model_loader`, `main` | `70ddee6b416f8c8b340e0d087646d77095c5d24b` |
+| ufo-model-loader 1.0.1 | `alphal00p/ufo_model_loader`, `main` | `61e733c77acd7787a402eae43c3c219caca623c0` |
 
 The pinned Symbolica source declares 3.0.0, matching the loader's genuine
 `symbolica>=3.0` requirement. The loader lives at

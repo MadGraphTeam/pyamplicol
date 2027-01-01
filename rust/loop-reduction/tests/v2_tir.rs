@@ -97,6 +97,8 @@ fn lanes(
         scales: Vec::new(),
         s_matrix: Vec::new(),
         coefficients: Vec::new(),
+        partners: Vec::new(),
+        kinematics: Vec::new(),
     };
     for (p, point) in points.iter().enumerate() {
         for column in 0..columns {
@@ -141,6 +143,8 @@ fn copy(group: &FamilyLanes<f64>) -> FamilyLanes<f64> {
         scales: group.scales.clone(),
         s_matrix: group.s_matrix.clone(),
         coefficients: group.coefficients.clone(),
+        partners: Vec::new(),
+        kinematics: Vec::new(),
     }
 }
 
@@ -161,6 +165,8 @@ fn dd(group: &FamilyLanes<f64>) -> FamilyLanes<DoubleFloat> {
         scales: lift(&group.scales),
         s_matrix: lift(&group.s_matrix),
         coefficients: lift(&group.coefficients),
+        partners: Vec::new(),
+        kinematics: Vec::new(),
     }
 }
 
@@ -190,10 +196,10 @@ fn count(statistics: &rusticol_core::loop_execution::v2::BackendStatistics, name
 }
 
 fn ninjars(arithmetic: &str, engine: &str) -> V2Backends {
-    V2Backends::NinjaRs(V2ReductionBackend {
-        reducer: V2Reducer::new(arithmetic, None, engine, true).unwrap(),
-        masters: PoleSelection::BOTH,
-    })
+    V2Backends::NinjaRs(V2ReductionBackend::new(
+        V2Reducer::new(arithmetic, None, engine, true).unwrap(),
+        PoleSelection::BOTH,
+    ))
 }
 
 type Lanes = Vec<Vec<LaneOutcome<f64>>>;
@@ -238,10 +244,10 @@ fn reference(groups: &[FamilyLanes<f64>], poles: Poles) -> Lanes {
 fn reference_arbitrary(groups: &[FamilyLanes<f64>], poles: Poles, digits: u32) -> Lanes {
     use symbolica::domains::float::Float;
     let _unlock = pyamplicol::unlock();
-    let mut backend = V2Backends::NinjaRs(V2ReductionBackend {
-        reducer: V2Reducer::new("arbitrary", Some(digits), "generic", true).unwrap(),
-        masters: PoleSelection::BOTH,
-    });
+    let mut backend = V2Backends::NinjaRs(V2ReductionBackend::new(
+        V2Reducer::new("arbitrary", Some(digits), "generic", true).unwrap(),
+        PoleSelection::BOTH,
+    ));
     let bits = Float::decimal_digits_to_bits(f64::from(digits)).unwrap();
     let lift = |v: &[C]| -> Vec<Complex<Float>> {
         v.iter()
@@ -261,6 +267,8 @@ fn reference_arbitrary(groups: &[FamilyLanes<f64>], poles: Poles, digits: u32) -
             scales: lift(&g.scales),
             s_matrix: lift(&g.s_matrix),
             coefficients: lift(&g.coefficients),
+            partners: Vec::new(),
+            kinematics: Vec::new(),
         })
         .collect();
     V2Backend::<Float>::begin(&mut backend);
@@ -307,7 +315,7 @@ fn gate_refused(lane: &LaneOutcome<f64>) -> bool {
             assert!(
                 reason.contains("refused by the conditioning gates")
                     || reason.contains("refused by the gates, then by the method choice")
-                    || reason.contains("method-choice lane refused by its check"),
+                    || reason.contains("lane refused by its check"),
                 "not a gate refusal: {reason}"
             );
             true
@@ -729,6 +737,8 @@ fn batch_composition_and_chunking_are_bitwise() {
             scales: a.scales[range.clone()].to_vec(),
             s_matrix: a.s_matrix[range.start * n * n..range.end * n * n].to_vec(),
             coefficients: a.coefficients[range.start * width..range.end * width].to_vec(),
+            partners: Vec::new(),
+            kinematics: Vec::new(),
         };
         let (one, _) = reduce(&mut backend, &[part], Poles::All, None);
         assert_eq!(one[0], together[0][range], "point {p}");
@@ -917,6 +927,8 @@ fn lifted(groups: &[FamilyLanes<f64>], bits: u32) -> Vec<FamilyLanes<Float>> {
                 scales: g.scales.iter().map(complex).collect(),
                 s_matrix,
                 coefficients: g.coefficients.iter().map(complex).collect(),
+                partners: Vec::new(),
+                kinematics: Vec::new(),
             }
         })
         .collect()
@@ -947,25 +959,25 @@ fn extended_worst(
     let _unlock = pyamplicol::unlock();
     let truth_bits = Float::decimal_digits_to_bits(f64::from(digits)).unwrap();
     let exact = lifted(groups, truth_bits.max(bits));
-    let mut ninja = V2Backends::NinjaRs(V2ReductionBackend {
-        reducer: V2Reducer::new("arbitrary", Some(digits), "generic", true).unwrap(),
-        masters: PoleSelection::BOTH,
-    });
+    let mut ninja = V2Backends::NinjaRs(V2ReductionBackend::new(
+        V2Reducer::new("arbitrary", Some(digits), "generic", true).unwrap(),
+        PoleSelection::BOTH,
+    ));
     V2Backend::<Float>::begin(&mut ninja);
     let (truth, _) = V2Backend::<Float>::reduce(&mut ninja, &exact, poles, None).unwrap();
     let mut backend = if !ninjars {
         tir()
     } else if bits == 106 {
-        V2Backends::NinjaRs(V2ReductionBackend {
-            reducer: V2Reducer::new("double-double", None, "generic", true).unwrap(),
-            masters: PoleSelection::BOTH,
-        })
+        V2Backends::NinjaRs(V2ReductionBackend::new(
+            V2Reducer::new("double-double", None, "generic", true).unwrap(),
+            PoleSelection::BOTH,
+        ))
     } else {
         let digits = (f64::from(bits) * std::f64::consts::LOG10_2).floor() as u32;
-        V2Backends::NinjaRs(V2ReductionBackend {
-            reducer: V2Reducer::new("arbitrary", Some(digits), "generic", true).unwrap(),
-            masters: PoleSelection::BOTH,
-        })
+        V2Backends::NinjaRs(V2ReductionBackend::new(
+            V2Reducer::new("arbitrary", Some(digits), "generic", true).unwrap(),
+            PoleSelection::BOTH,
+        ))
     };
     let found: Vec<Vec<Vec<Complex<Float>>>> = if bits == 106 {
         let dd: Vec<FamilyLanes<DoubleFloat>> = lifted(groups, 106)
@@ -983,6 +995,8 @@ fn extended_worst(
                     scales: c(&g.scales),
                     s_matrix: c(&g.s_matrix),
                     coefficients: c(&g.coefficients),
+                    partners: Vec::new(),
+                    kinematics: Vec::new(),
                 }
             })
             .collect();
@@ -1235,8 +1249,6 @@ fn method_choice_rows_are_checked() {
                 (Ok(x), Ok(y)) => {
                     served += 1;
                     let z = truth[g][lane].as_ref().unwrap();
-                    let n = ninja[g][lane].as_ref().unwrap();
-                    let n_check = ninja_check[g][lane].as_ref().unwrap();
                     let scale = z.iter().map(size).fold(0., f64::max);
                     let spread = |p: &[C], q: &[C]| {
                         p.iter()
@@ -1245,13 +1257,22 @@ fn method_choice_rows_are_checked() {
                             .fold(0., f64::max)
                     };
                     let truth_error = spread(x, z) / scale;
-                    eprintln!(
-                        "family {g} lane {lane}: vs 80 digits {truth_error:e}, TIR estimate {:e}, \
-                         NinjaRS {:e} (estimate {:e})",
-                        spread(x, y) / scale,
-                        spread(n, z) / scale,
-                        spread(n, n_check) / scale
-                    );
+                    // NinjaRS's lane is recorded when it serves it (its
+                    // checked cancellation rescue may refuse it, typed).
+                    match (&ninja[g][lane], &ninja_check[g][lane]) {
+                        (Ok(n), Ok(n_check)) => eprintln!(
+                            "family {g} lane {lane}: vs 80 digits {truth_error:e}, TIR estimate \
+                             {:e}, NinjaRS {:e} (estimate {:e})",
+                            spread(x, y) / scale,
+                            spread(n, z) / scale,
+                            spread(n, n_check) / scale
+                        ),
+                        (Err(reason), _) | (_, Err(reason)) => eprintln!(
+                            "family {g} lane {lane}: vs 80 digits {truth_error:e}, TIR estimate \
+                             {:e}, NinjaRS refused: {reason}",
+                            spread(x, y) / scale
+                        ),
+                    }
                     assert!(
                         truth_error < 1e-12,
                         "family {g} lane {lane}: {truth_error:e}"
@@ -1404,6 +1425,8 @@ fn rotation_blind_row() -> Vec<FamilyLanes<f64>> {
         scales: Vec::new(),
         s_matrix: Vec::new(),
         coefficients: Vec::new(),
+        partners: Vec::new(),
+        kinematics: Vec::new(),
     };
     for (column, lane) in lanes.iter().enumerate() {
         group.points.push(0);
@@ -1432,10 +1455,10 @@ fn consistent_truth(groups: &[FamilyLanes<f64>], digits: u32) -> Lanes {
     let _unlock = pyamplicol::unlock();
     let bits = Float::decimal_digits_to_bits(f64::from(digits)).unwrap();
     let exact = lifted(groups, bits);
-    let mut ninja = V2Backends::NinjaRs(V2ReductionBackend {
-        reducer: V2Reducer::new("arbitrary", Some(digits), "generic", true).unwrap(),
-        masters: PoleSelection::BOTH,
-    });
+    let mut ninja = V2Backends::NinjaRs(V2ReductionBackend::new(
+        V2Reducer::new("arbitrary", Some(digits), "generic", true).unwrap(),
+        PoleSelection::BOTH,
+    ));
     V2Backend::<Float>::begin(&mut ninja);
     let (truth, _) = V2Backend::<Float>::reduce(&mut ninja, &exact, Poles::All, None).unwrap();
     truth
@@ -1545,8 +1568,10 @@ fn the_rescaled_acceptance_refuses_the_rotation_blind_lanes() {
                 let reason = default[0][lane]
                     .as_ref()
                     .expect_err("a blind lane is refused");
+                // A method-choice lane, or a lane of the verified last
+                // resort (tir-uuzggg), refused by the acceptance check.
                 assert!(
-                    reason.contains("method-choice lane refused by its check"),
+                    reason.contains("lane refused by its check"),
                     "lane {lane}: {reason}"
                 );
             }
@@ -1622,7 +1647,7 @@ fn refused_lanes_state_their_measures_as_data() {
             .find(|m| !m.check && m.group == 0 && m.lane == lane);
         match outcome {
             Ok(_) => assert!(measure.is_none(), "lane {lane}"),
-            Err(reason) if reason.contains("method-choice lane refused by its check") => {
+            Err(reason) if reason.contains("lane refused by its check") => {
                 deviations += 1;
                 let measure = measure.expect("a deviation measure").measure;
                 assert_eq!(measure.kind, MeasureKind::MethodChoiceDeviation);
@@ -1965,6 +1990,115 @@ fn the_unchecked_mode_skips_the_acceptance_and_serves_by_the_last_resort() {
     assert_eq!(statistics.counts, checked_statistics.counts);
 }
 
+/// The verified last resort of the checked mode (m-lit tir-uuzggg,
+/// `TirOptions::verified_last_resort`, on by default): the rows the method
+/// choice refuses (here forced by an expert's method-choice gate of 1, which
+/// its PV systems never pass) are served by the gate-0 last resort and each
+/// of their lanes is verified like a method-choice lane. Off: those lanes
+/// fail closed with the method choice's reason. On: the same lanes the off
+/// run serves, bitwise; every other lane either served within the target of
+/// the 80-digit truth or refused by the acceptance check with its measure;
+/// the last resort counts exactly the rows the method choice refused; at
+/// least one refused lane is now served.
+#[test]
+fn the_verified_last_resort_serves_method_choice_refusals_its_check_accepts() {
+    let groups = unchecked_groups();
+    let truth = consistent_truth(&groups, 80);
+    let refusing = TirOptions {
+        method_choice_gate: 1.0,
+        ..TirOptions::default()
+    };
+    assert!(refusing.verified_last_resort, "on by default");
+    let run = |options: TirOptions| {
+        let mut backend = V2Backends::TiRust(Box::new(TirReductionBackend::new(options)));
+        let (found, _) = reduce(&mut backend, &groups, Poles::All, None);
+        (found, V2Backend::<f64>::take_statistics(&mut backend))
+    };
+    let (closed, closed_statistics) = run(TirOptions {
+        verified_last_resort: false,
+        ..refusing
+    });
+    eprintln!("off: {:?}", closed_statistics.counts);
+    assert_eq!(count(&closed_statistics, "TIR last-resort rows"), 0);
+    let (found, statistics) = run(refusing);
+    eprintln!("on: {:?}", statistics.counts);
+    let refused = count(&statistics, "TIR gate refusals");
+    let choice = count(&statistics, "TIR method-choice rows");
+    assert!(refused > choice, "the method choice refuses rows");
+    assert_eq!(count(&statistics, "TIR last-resort rows"), refused - choice);
+    // The method-choice lanes and their check are untouched: the same
+    // method-choice refusals as with the option off.
+    assert_eq!(
+        count(
+            &statistics,
+            "TIR method-choice lanes refused by their check"
+        ),
+        count(
+            &closed_statistics,
+            "TIR method-choice lanes refused by their check"
+        )
+    );
+    let (mut rescued, mut still, mut checked_out) = (0, 0, 0);
+    for (g, group) in found.iter().enumerate() {
+        for (lane, value) in group.iter().enumerate() {
+            match (&closed[g][lane], value) {
+                (Ok(before), after) => {
+                    assert_eq!(Ok(before), after.as_ref(), "family {g} lane {lane}");
+                }
+                (Err(before), Ok(after)) => {
+                    assert!(
+                        before.contains("then by the method choice"),
+                        "family {g} lane {lane}: {before}"
+                    );
+                    let error = relative(after, truth[g][lane].as_ref().unwrap());
+                    eprintln!(
+                        "family {g} lane {lane}: served by the verified last resort, {error:e} from the truth"
+                    );
+                    assert!(
+                        error <= rusticol_loop_reduction::reduction_policy::DEFAULT_TARGET,
+                        "family {g} lane {lane}: {error:e}"
+                    );
+                    rescued += 1;
+                }
+                (Err(before), Err(after)) => {
+                    assert!(
+                        after.contains("refused by its check")
+                            || after.contains("check row failed")
+                            || after.contains("gate-0 last resort"),
+                        "family {g} lane {lane}: {after}"
+                    );
+                    // A lane the method choice refused and the last resort
+                    // served is refused by the check as a LAST-RESORT lane,
+                    // never labelled as a method-choice lane.
+                    if before.contains("then by the method choice")
+                        && (after.contains("refused by its check")
+                            || after.contains("check row failed"))
+                    {
+                        assert!(
+                            after.contains("TIRust last-resort (gate-0 plain PV) lane"),
+                            "family {g} lane {lane}: {after}"
+                        );
+                        checked_out += 1;
+                    }
+                    still += 1;
+                }
+            }
+        }
+    }
+    eprintln!(
+        "verified last resort: {rescued} lanes served, {still} still refused \
+         ({checked_out} by its check)"
+    );
+    assert_eq!(
+        count(&statistics, "TIR last-resort lanes refused by their check"),
+        checked_out
+    );
+    assert!(
+        rescued > 0,
+        "the verified last resort serves a refused lane"
+    );
+}
+
 /// The unchecked mode in the extended carriers (m-lit lit-unchecked; their
 /// method choice is off, DECISIONS 2026-11-08 06:08 R4): the conditioning
 /// gates stay as the selection and the gate-0 last resort serves the rows
@@ -2012,6 +2146,8 @@ fn the_unchecked_extended_carriers_serve_the_gates_refusals_by_the_last_resort()
                 scales: c(&g.scales),
                 s_matrix: c(&g.s_matrix),
                 coefficients: c(&g.coefficients),
+                partners: Vec::new(),
+                kinematics: Vec::new(),
             }
         })
         .collect();
@@ -2077,7 +2213,9 @@ where
 /// NinjaRS's defaults with `stability_threshold` and `relative_tolerance` 0
 /// (the routing `infrared_eps` kept). On T1's generic families and the
 /// near-forward boxes down to tiny angles, every lane the checked reducer
-/// serves keeps its value bitwise (a threshold only refuses), a lane it
+/// serves with accuracy evidence keeps its value bitwise (a threshold only
+/// refuses; a lane it serves uncertified under the vanishing rule has its
+/// re-reduced value), a lane it
 /// refuses is served finite or fails with a residual class (`NonFinite`,
 /// `MasterFailed`, or `Unstable` for an exact zero or NaN); the same reducer
 /// set back to checked is the checked default again, bitwise (its amplitudes
@@ -2088,12 +2226,22 @@ fn ninjars_zero_thresholds_keep_the_served_lanes_and_refuse_only_residuals() {
     use ninjars::fast::FastOptions;
     use rusticol_loop_reduction::runtime::fast_options;
     let defaults = FastOptions::default();
-    assert_eq!(fast_options(false), defaults);
+    // The checked default: NinjaRS's defaults with its cancellation rescue on
+    // (off in NinjaRS for callers without a test of their own).
+    assert_eq!(
+        fast_options(false),
+        FastOptions {
+            cancellation_rescue: true,
+            ..defaults
+        }
+    );
     assert_eq!(
         fast_options(true),
         FastOptions {
             stability_threshold: 0.0,
             relative_tolerance: 0.0,
+            // No cancellation trigger and no rescue in the unchecked mode.
+            cancellation_rescue: false,
             ..defaults
         }
     );
@@ -2113,6 +2261,12 @@ fn ninjars_zero_thresholds_keep_the_served_lanes_and_refuse_only_residuals() {
     let V2Backends::NinjaRs(inner) = &mut backend else {
         unreachable!("a NinjaRS backend")
     };
+    // The lanes the checked reduction served without accuracy evidence
+    // (the reducer's vanishing rule: a lane the rescue refused, served at
+    // its re-reduced value consistent with zero within that re-reduction's
+    // bound, uncertified): their value is not the unchecked one.
+    let uncertified: Vec<(usize, usize)> =
+        inner.uncertified.iter().map(|&(g, r, _)| (g, r)).collect();
     inner.reducer.set_unchecked(true);
     assert!(backend.unchecked());
     let (found, _) = reduce(&mut backend, &groups, Poles::All, None);
@@ -2120,6 +2274,10 @@ fn ninjars_zero_thresholds_keep_the_served_lanes_and_refuse_only_residuals() {
     for (g, group) in checked.iter().enumerate() {
         for (lane, value) in group.iter().enumerate() {
             match (value, &found[g][lane]) {
+                (Ok(a), Ok(b)) if uncertified.contains(&(g, lane)) => {
+                    eprintln!("family {g} lane {lane}: served uncertified {a:?}, unchecked {b:?}");
+                    assert!(a.iter().all(|z| z.re.is_finite() && z.im.is_finite()));
+                }
                 (Ok(a), Ok(b)) => assert_eq!(a, b, "family {g} lane {lane}"),
                 (Err(reason), Ok(b)) => {
                     refused += 1;
@@ -2148,4 +2306,104 @@ fn ninjars_zero_thresholds_keep_the_served_lanes_and_refuse_only_residuals() {
     inner.reducer.set_unchecked(false);
     let (again, _) = reduce(&mut backend, &groups, Poles::All, None);
     assert_eq!(again, checked);
+}
+
+/// An arbitrary-precision rescaled check runs at the carrier's working
+/// precision, whatever precision a lane's value tracks (numerica's MPFR
+/// values track their significant bits: a value whose computation cancelled
+/// carries fewer; here an exact zero at 8 bits as the first lane's origin
+/// component and as lane 1's constant coefficient). TIRust's rescaled frame
+/// moves the origin, so each lane's numerator is re-expanded: its binomial
+/// weights and shift powers were built at the precision of the lane's
+/// constant coefficient, rounding every re-expanded coefficient to it
+/// (FINDING V1: 3e4 relative on g g > z z at 57 digits); the frame's factor
+/// and undo at the group's first shift's. Its deviation from the direct
+/// reduction is now at the working precision, as the reversed check's, and
+/// each lane's check is the one it gets alone (no dependence on its chunk).
+#[test]
+fn an_arbitrary_rescaled_check_is_at_the_working_precision() {
+    let _unlock = pyamplicol::unlock();
+    let mut rng = Lcg(23);
+    let points: Vec<_> = (0..3)
+        .map(|_| point(4, &[0., 0., 0., 0.], &mut rng))
+        .collect();
+    let bits = Float::decimal_digits_to_bits(57.).unwrap();
+    let mut groups = lifted(&[lanes(0, &points, 4, 4, 1, &mut rng)], bits);
+    let low = Float::with_val(8, 0);
+    groups[0].shifts[0] = Complex::new(low.clone(), low.clone());
+    let width = ncoeff(groups[0].rank);
+    groups[0].coefficients[width] = Complex::new(low.clone(), low);
+    let run = |groups: &[FamilyLanes<Float>], check: ReductionCheck| {
+        let mut backend = tir();
+        V2Backend::<Float>::begin(&mut backend);
+        let (direct, checked) =
+            V2Backend::<Float>::reduce(&mut backend, groups, Poles::All, Some(check)).unwrap();
+        (direct, checked.unwrap())
+    };
+    let deviation = |a: &[Complex<Float>], b: &[Complex<Float>]| -> f64 {
+        let size = |z: &Complex<Float>| z.re.to_f64().hypot(z.im.to_f64());
+        let scale = a.iter().map(size).fold(0., f64::max);
+        let worst = a
+            .iter()
+            .zip(b)
+            .map(|(x, y)| {
+                (x.re.clone() - &y.re)
+                    .to_f64()
+                    .hypot((x.im.clone() - &y.im).to_f64())
+            })
+            .fold(0., f64::max);
+        worst / scale
+    };
+    let (direct, rescaled) = run(&groups, ReductionCheck::RESCALED);
+    let (_, reversed) = run(&groups, ReductionCheck::REVERSED);
+    for lane in 0..points.len() {
+        let value = direct[0][lane].as_ref().unwrap();
+        let rescaled = deviation(value, rescaled[0][lane].as_ref().unwrap());
+        let reversed = deviation(value, reversed[0][lane].as_ref().unwrap());
+        assert!(
+            rescaled < 1e-45 && reversed < 1e-45,
+            "lane {lane}: rescaled {rescaled:e}, reversed {reversed:e}"
+        );
+    }
+    // Lane 1 alone (its own full-precision origin first): the same check.
+    let g = &groups[0];
+    let (n, width) = (g.propagators, ncoeff(g.rank));
+    let alone = FamilyLanes {
+        family: 0,
+        propagators: n,
+        rank: g.rank,
+        points: vec![0],
+        keys: g.keys[1..2].to_vec(),
+        shifts: g.shifts[4 * n..8 * n].to_vec(),
+        masses: g.masses[n..2 * n].to_vec(),
+        scales: g.scales[1..2].to_vec(),
+        s_matrix: g.s_matrix[n * n..2 * n * n].to_vec(),
+        coefficients: g.coefficients[width..2 * width].to_vec(),
+        partners: Vec::new(),
+        kinematics: Vec::new(),
+    };
+    let (_, single) = run(std::slice::from_ref(&alone), ReductionCheck::RESCALED);
+    assert_eq!(single[0][0], rescaled[0][1]);
+    // NinjaRS's generic engine at the same precision: the same frame map.
+    let mut ninja = V2Backends::NinjaRs(V2ReductionBackend::new(
+        V2Reducer::new("arbitrary", Some(57), "generic", true).unwrap(),
+        PoleSelection::BOTH,
+    ));
+    V2Backend::<Float>::begin(&mut ninja);
+    let (direct, checked) = V2Backend::<Float>::reduce(
+        &mut ninja,
+        &groups,
+        Poles::All,
+        Some(ReductionCheck::RESCALED),
+    )
+    .unwrap();
+    let checked = checked.unwrap();
+    for lane in 0..points.len() {
+        let value = direct[0][lane].as_ref().unwrap();
+        let rescaled = deviation(value, checked[0][lane].as_ref().unwrap());
+        assert!(
+            rescaled < 1e-45,
+            "NinjaRS lane {lane}: rescaled {rescaled:e}"
+        );
+    }
 }

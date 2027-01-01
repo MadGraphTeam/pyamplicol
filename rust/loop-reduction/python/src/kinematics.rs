@@ -17,6 +17,7 @@ use symbolica::domains::rational::Rational;
 /// default, the refusal texts, the key and MadLoop's tolerances).
 #[pyfunction]
 pub fn kinematics_policy() -> String {
+    let _unlock = pyamplicol::unlock();
     ki::policy_json().to_string()
 }
 
@@ -30,6 +31,7 @@ pub fn kinematics_applies(
     binary64: bool,
     carrier: &str,
 ) -> PyResult<Option<&'static str>> {
+    let _unlock = pyamplicol::unlock();
     let setting = ki::setting(setting).map_err(error)?;
     Ok(ki::applies(setting, binary64, carrier == "double").map(ki::Variant::name))
 }
@@ -39,6 +41,7 @@ pub fn kinematics_applies(
 /// reaches`, the key of [`kinematics_applies`]).
 #[pyfunction]
 pub fn kinematics_reaches(binary64: bool, carrier: &str) -> bool {
+    let _unlock = pyamplicol::unlock();
     ki::reaches(binary64, carrier == "double")
 }
 
@@ -46,6 +49,7 @@ pub fn kinematics_reaches(binary64: bool, carrier: &str) -> bool {
 /// setting "off"; `kinematics_improvement::off_record_json`).
 #[pyfunction]
 pub fn kinematics_off_record(setting: &str) -> String {
+    let _unlock = pyamplicol::unlock();
     ki::off_record_json(setting).to_string()
 }
 
@@ -58,6 +62,7 @@ pub fn kinematics_notes(
     carrier: &str,
     precision: u32,
 ) -> PyResult<Vec<String>> {
+    let _unlock = pyamplicol::unlock();
     let records: Vec<serde_json::Value> = records
         .iter()
         .map(|record| serde_json::from_str(record).map_err(error))
@@ -129,6 +134,7 @@ pub fn improve_kinematics(
     onshell: Option<f64>,
     close: Option<f64>,
 ) -> PyResult<(Vec<Point>, Vec<String>)> {
+    let _unlock = pyamplicol::unlock();
     let arithmetic = arithmetic_of(arithmetic, digits)?;
     // No variant given: the policy's default (`DEFAULT_VARIANT`).
     let variant = match variant {
@@ -195,4 +201,76 @@ pub fn improve_kinematics(
             )
         })
         .unzip())
+}
+
+/// Flat phase-space final states (`rusticol_core::phase_space`, RAMBO on
+/// diet): one per seed of `seeds`, `masses.len()` particles at total
+/// momentum (`sqrt_s`, 0, 0, 0), drawn natively in `arithmetic` ("double",
+/// "double-double", or "arbitrary" at `digits` decimal digits) from exact
+/// mass and energy texts (decimal or fraction). Per point the momenta and
+/// the weight as exact fraction texts of the carrier values.
+#[pyfunction]
+#[pyo3(signature = (masses, sqrt_s, seeds, arithmetic, digits=None))]
+pub fn flat_phase_space(
+    py: Python<'_>,
+    masses: Vec<String>,
+    sqrt_s: String,
+    seeds: Vec<u64>,
+    arithmetic: &str,
+    digits: Option<u32>,
+) -> PyResult<Vec<(Point, String)>> {
+    let _unlock = pyamplicol::unlock();
+    let arithmetic = arithmetic_of(arithmetic, digits)?;
+    let masses: Vec<Rational> = masses
+        .iter()
+        .map(|m| parse_rational(m).map_err(error))
+        .collect::<PyResult<_>>()?;
+    let sqrt_s = parse_rational(&sqrt_s).map_err(error)?;
+    let points = py.detach(|| {
+        seeds
+            .iter()
+            .map(|seed| {
+                rusticol_core::phase_space::flat_final_state_exact(
+                    &masses, &sqrt_s, *seed, arithmetic,
+                )
+            })
+            .collect::<Result<Vec<_>, String>>()
+    });
+    Ok(points
+        .map_err(error)?
+        .into_iter()
+        .map(|(legs, weight)| {
+            (
+                legs.iter()
+                    .map(|leg| leg.each_ref().map(ToString::to_string))
+                    .collect(),
+                weight.to_string(),
+            )
+        })
+        .collect())
+}
+
+/// [`flat_phase_space`] in binary64 from binary64 masses and energy, the
+/// momenta and weights as floats (the same generator and stream: equal to
+/// `flat_phase_space(..., "double")` of the same values).
+#[pyfunction]
+pub fn flat_phase_space_f64(
+    py: Python<'_>,
+    masses: Vec<f64>,
+    sqrt_s: f64,
+    seeds: Vec<u64>,
+) -> PyResult<Vec<(Vec<[f64; 4]>, f64)>> {
+    let _unlock = pyamplicol::unlock();
+    use rusticol_core::phase_space::{flat_final_state, stream};
+    let points = py.detach(|| {
+        seeds
+            .iter()
+            .map(|seed| flat_final_state(&masses, &sqrt_s, &mut stream(*seed)))
+            .collect::<Result<Vec<_>, String>>()
+    });
+    Ok(points
+        .map_err(error)?
+        .into_iter()
+        .map(|point| (point.momenta, point.weight))
+        .collect())
 }
