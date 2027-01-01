@@ -4,7 +4,7 @@
 //! can certify makes NinjaRS refuse lanes at ordinary points, which the lane
 //! rescue then serves in double-double.
 
-use rusticol_loop_sdk::{Evaluation, PointStatus, Runtime, StabilityChecks};
+use rusticol_loop_sdk::{Evaluation, PointStatus, Runtime, Selection, StabilityChecks};
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -51,6 +51,27 @@ impl Case {
         let record = diagnostics["lane_rescue"].clone();
         (found, record)
     }
+
+    /// The record of the same points, each summed over its own helicity row.
+    fn select(&mut self, by_point: [u32; 3]) -> Value {
+        let selection = Selection {
+            helicity_by_point: Some(by_point.to_vec()),
+            ..Selection::default()
+        };
+        let found = self
+            .runtime
+            .evaluate_selected(
+                &self.momenta,
+                &[7, 3, 11],
+                &self.scales,
+                false,
+                None,
+                &selection,
+            )
+            .unwrap();
+        let diagnostics: Value = serde_json::from_str(&found.diagnostics_json).unwrap();
+        diagnostics["lane_rescue"].clone()
+    }
 }
 
 /// The lanes of the point `id`, which the double-double step alone served.
@@ -67,8 +88,10 @@ fn lanes(record: &Value, id: &str) -> u64 {
 }
 
 /// Per successful point ID with a rescued lane its lanes per precision; the
-/// other points absent; the checks' rotated evaluation counted, their
-/// cross-backend run and the rescued points' second run not.
+/// other points absent; the checks' rotated evaluation counted, the rescued
+/// points' second run not. (That the cross-backend run does not count shows in
+/// `the_rescued_lanes_of_the_cross_backend_run_do_not_count`: TIRust, which it
+/// runs here, refuses none of these lanes.)
 #[test]
 fn the_diagnostics_count_the_rescued_lanes_per_point_and_precision() {
     for kind in ["ew", "li"] {
@@ -113,8 +136,8 @@ fn the_diagnostics_count_the_rescued_lanes_per_point_and_precision() {
         assert_eq!(record, json!({}), "{kind}");
         case.runtime.set_lane_rescue(true);
         // Two evaluations of each point count (the reference and the rotated
-        // one); the cross-backend run and the second run with the
-        // reduction-direction check, which this set lacks, do not.
+        // one); the second run with the reduction-direction check, which this
+        // set lacks, does not.
         for cross in [false, true] {
             let checks = StabilityChecks::with_default_rotations(1, false, false, cross).unwrap();
             case.runtime.set_stability_checks(checks);
@@ -129,6 +152,55 @@ fn the_diagnostics_count_the_rescued_lanes_per_point_and_precision() {
                 let checked: u64 = entries.iter().map(|e| e["lanes"].as_u64().unwrap()).sum();
                 assert_eq!(checked, 2 * plain, "{kind} {id} {cross}: {record}");
             }
+        }
+    }
+}
+
+/// The cross-backend run is NinjaRS's where TIRust serves the call. NinjaRS
+/// needs the lane rescue at this target, but its lanes are not those of the
+/// values returned: the record is that of a call without the cross-backend run.
+#[test]
+fn the_rescued_lanes_of_the_cross_backend_run_do_not_count() {
+    for kind in ["ew", "li"] {
+        let mut case = Case::open(kind);
+        case.runtime.set_reduction_target(STRICT).unwrap();
+        let (_, record) = case.evaluate(false);
+        assert!(["7", "3", "11"].iter().all(|id| lanes(&record, id) > 0));
+        case.runtime.set_reduction("tirust").unwrap();
+        let [without, with] = [false, true].map(|cross| {
+            let checks = StabilityChecks::with_default_rotations(1, false, false, cross).unwrap();
+            case.runtime.set_stability_checks(checks);
+            let (found, record) = case.evaluate(false);
+            let diagnostics: Value = serde_json::from_str(&found.diagnostics_json).unwrap();
+            for estimate in diagnostics["stability"]["estimates"].as_array().unwrap() {
+                let checks = estimate["checks"].as_array().unwrap();
+                let ran = checks.iter().any(|check| check[0] == "cross-backend");
+                assert_eq!(ran, cross, "{kind}: {estimate}");
+            }
+            record
+        });
+        assert_eq!(with, without, "{kind}");
+    }
+}
+
+/// Points with their own helicity rows are evaluated in groups that share a
+/// row: each keeps the record it has when all points take its row.
+#[test]
+fn points_evaluated_in_groups_keep_their_own_records() {
+    for kind in ["ew", "li"] {
+        let mut case = Case::open(kind);
+        case.runtime.set_reduction_target(STRICT).unwrap();
+        let rows = case.runtime.shape().helicities as u32;
+        let alone: Vec<Value> = (0..rows).map(|row| case.select([row; 3])).collect();
+        // Two rows with rescued lanes at every point.
+        let rescued: Vec<u32> = (0..rows)
+            .filter(|&row| alone[row as usize].as_object().unwrap().len() == 3)
+            .collect();
+        let (first, second) = (rescued[0], rescued[rescued.len() - 1]);
+        assert_ne!(first, second, "{kind}");
+        let mixed = case.select([first, second, first]);
+        for (id, row) in [("7", first), ("3", second), ("11", first)] {
+            assert_eq!(mixed[id], alone[row as usize][id], "{kind} {id}");
         }
     }
 }

@@ -3663,4 +3663,75 @@ mod tests {
         let empty = Batch::typed(Vec::<Complex<f64>>::new(), vec![], 6, 53).unwrap();
         assert!(pack(&empty, 0, 2, 3, 2, 3).unwrap().is_empty());
     }
+
+    /// A point the per-point fallback evaluates again has the lane-rescue
+    /// record of that evaluation, at its own index; the others keep theirs.
+    #[test]
+    fn a_fallback_point_has_the_lane_rescue_record_of_the_fallback() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../src/pyamplicol/assets/selftest_virtual/li");
+        let mut runtime = Runtime::open(root.join("artifact"), None, None, "auto").unwrap();
+        let rows: Vec<usize> = (0..runtime.shape.helicities).collect();
+        let Engine::V4(native) = &mut runtime.engine;
+        // Below what binary64 certifies: NinjaRS rescues lanes at every point.
+        native.set_target(1e-20).unwrap();
+        let expected: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(root.join("expected.json")).unwrap())
+                .unwrap();
+        let exact = |value: &serde_json::Value| -> Rational {
+            rusticol_core::loop_v2::dress::parse_rational(value.as_str().unwrap()).unwrap()
+        };
+        let list = |value: &serde_json::Value| value.as_array().unwrap().clone();
+        let momenta: Vec<Vec<Rational>> = list(&expected["points"])
+            .iter()
+            .map(|point| {
+                list(point)
+                    .iter()
+                    .flat_map(list)
+                    .map(|x| exact(&x))
+                    .collect()
+            })
+            .collect();
+        let scales: Vec<Rational> = list(&expected["mu_r2"]).iter().map(exact).collect();
+        let call = InducedCall::Selection { rows };
+        let evaluate = |native: &mut V2Runtime, indices: Option<&[usize]>| {
+            let (momenta, scales) = (pick(&momenta, indices), pick(&scales, indices));
+            native.evaluate_induced_call(&call, &momenta, &scales, V2Poles::All)
+        };
+        let choice = |effective: &str, fallback: Option<&str>| Choice {
+            requested: "auto".to_owned(),
+            effective: effective.to_owned(),
+            reason: String::new(),
+            fallback: fallback.map(str::to_owned),
+            unchecked: false,
+        };
+
+        native.set_reduction(Reduction::NinjaRs).unwrap();
+        let ninjars = choice("ninjars", None);
+        let (_, all) = with_fallback(native, &ninjars, 3, Arithmetic::Double, &evaluate).unwrap();
+        assert_eq!(all.rescues.len(), 3);
+
+        native.set_reduction(Reduction::TiRust).unwrap();
+        let tirust = choice("tirust", None);
+        let (_, first) = with_fallback(native, &tirust, 3, Arithmetic::Double, &evaluate).unwrap();
+        assert_ne!(first.rescues.get(&1), all.rescues.get(&1));
+
+        // TIRust fails point 1, which NinjaRS then serves.
+        let auto = choice("tirust", Some("ninjars"));
+        let (points, record) =
+            with_fallback(native, &auto, 3, Arithmetic::Double, |native, indices| {
+                let mut points = evaluate(native, indices)?;
+                if indices.is_none() {
+                    points[1] = Err(vec!["refused".to_owned()].into());
+                }
+                Ok(points)
+            })
+            .unwrap();
+        assert!(points.iter().all(Result::is_ok));
+        assert_eq!(record.served().map(|(i, _)| i).collect::<Vec<_>>(), [1]);
+        assert_eq!(record.rescues.get(&1), all.rescues.get(&1));
+        for index in [0, 2] {
+            assert_eq!(record.rescues.get(&index), first.rescues.get(&index));
+        }
+    }
 }
