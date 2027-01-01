@@ -134,9 +134,18 @@ pub fn rescue_lane_target(target: f64) -> f64 {
 /// this cost would make sense, not 57!'; 'Make them 500 digits everywhere'):
 /// the digits of every arbitrary-precision default, the built-in rescue's
 /// last level, `profile --ground-truth arb` and the per-lane rescue's
-/// arbitrary step. An explicit digit count is never replaced. The one
+/// last step. An explicit digit count is never replaced. The one
 /// definition (Python reads it from [`policy_json`], native code from here).
 pub const DEFAULT_ARBITRARY_DIGITS: u32 = 500;
+
+/// The decimal digits of the lane rescue's step between double-double and
+/// [`DEFAULT_ARBITRARY_DIGITS`] (256 bits at their working digits): an
+/// exception to the rule above for the lane rescue alone, for the reason the
+/// built-in rescue policy has the same intermediate level (Python's
+/// `RESCUE_INTERMEDIATE_DIGITS`). Almost every lane double-double refuses is
+/// served here, at a fraction of the cost of the last step
+/// (docs/development/one-loop-internals.md, "Lane rescue").
+pub const LANE_RESCUE_DIGITS: u32 = 57;
 
 /// The refusal of a target accuracy that is not a finite positive number:
 /// one text for every surface (the Python API's `config.models.

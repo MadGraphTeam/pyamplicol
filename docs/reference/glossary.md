@@ -111,7 +111,7 @@ explains it.
 : One loop family and one Laurent coefficient of one point, the unit the reduction accepts or refuses. [Numerical stability](../user/one-loop-stability.md#lane-rescue)
 
 **lane rescue**
-: The reduction of a refused lane again in double-double, then at 500 digits. [Numerical stability](../user/one-loop-stability.md#lane-rescue)
+: The reduction of a refused lane again in double-double, then at 57 and at 500 digits. [Numerical stability](../user/one-loop-stability.md#lane-rescue)
 
 **Laurent coefficients**
 : The finite part, the single pole and the double pole of a one-loop value in the dimensional regulator $$\epsilon$$. [One-loop matrix elements](../user/one-loop.md#what-a-result-contains)

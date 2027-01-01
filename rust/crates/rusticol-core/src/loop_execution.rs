@@ -3704,9 +3704,9 @@ pub mod v2 {
             improved,
             report,
         )?;
-        // Per point the tracked uncertainty of its lanes rescued in a
-        // carrier that tracks it (with their dependent columns), per Laurent
-        // coefficient, and that carrier.
+        // Per point the tracked uncertainty of its lanes rescued in the
+        // carriers that track it (with their dependent columns), per Laurent
+        // coefficient, and the highest of these carriers.
         let mut uncertain: BTreeMap<usize, (RescueCarrier, Vec<f64>)> = BTreeMap::new();
         for (((&i, outcome), attempts), reason) in
             live.iter().zip(served).zip(attempts).zip(uncertain_lanes)
@@ -3725,6 +3725,7 @@ pub mod v2 {
                 let entry = uncertain
                     .entry(point)
                     .or_insert_with(|| (carrier, vec![0.0; u.len()]));
+                entry.0 = entry.0.max(carrier);
                 let mut add = |factor: f64| {
                     for (s, x) in entry.1.iter_mut().zip(&u) {
                         *s += factor * x;
@@ -3938,15 +3939,33 @@ pub mod v2 {
         parts
     }
 
+    /// Whether a rescued lane's `tracked` uncertainty ([`RescueOutput`], in
+    /// units of the evaluation carrier's roundoff) is small enough for the
+    /// tracked-precision test of its point ([`rescue_lanes`]) whatever the
+    /// point's other lanes are: `width max_k u_k <= max_k |value_k|` for every
+    /// lane of a point gives `max_k sum u_k <= max_k sum |value_k|`. A lane
+    /// that is not goes on to the next carrier instead of failing its point.
+    fn keeps_tracked_precision<T: Carrier>(value: &[Complex<T>], tracked: &[f64]) -> bool {
+        let largest = |v: &mut dyn Iterator<Item = f64>| v.fold(0.0, f64::max);
+        let size = largest(
+            &mut value
+                .iter()
+                .map(|z| z.re.to_f64().abs() + z.im.to_f64().abs()),
+        );
+        let u = largest(&mut tracked.iter().copied());
+        u == 0.0 || tracked.len() as f64 * u <= size
+    }
+
     /// The lane rescue's ladder: `lanes` reduced in each carrier of
     /// `carriers` in turn, every carrier's remaining lanes grouped by family
     /// (lanes of a point consecutive) in one backend call, or in several
     /// ([`rescue_parts`]) where their inputs exceed the budget
     /// ([`V2Options::rescue_budget`]), each dropped before the next are
     /// formed; a lane is served by the first carrier that serves it in both
-    /// frames (`check`). Per lane its outcome and each refusing carrier's
-    /// status; the report counts the served lanes per carrier and the lanes
-    /// left.
+    /// frames (`check`), below the last one only with enough tracked
+    /// precision ([`keeps_tracked_precision`]). Per lane its outcome and each
+    /// refusing carrier's status; the report counts the served lanes per
+    /// carrier and the lanes left.
     #[allow(clippy::too_many_arguments)]
     fn ladder<T: Carrier + Real>(
         plan: &LoopProgramV4,
@@ -3968,6 +3987,7 @@ pub mod v2 {
             if left.is_empty() {
                 break;
             }
+            let higher = carriers.last() != Some(&carrier);
             let mut by_family: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
             for &i in &left {
                 by_family.entry(lanes[i].key.family).or_default().push(i);
@@ -4024,6 +4044,16 @@ pub mod v2 {
                             .find(|&&(ug, ur, _)| (ug, ur) == (g, row))
                             .map(|&(_, _, reason)| reason);
                         match (&direct[g][row], test) {
+                            (Ok(value), _)
+                                if higher
+                                    && uncertainty
+                                        .as_ref()
+                                        .is_some_and(|u| !keeps_tracked_precision(value, u)) =>
+                            {
+                                attempts[i]
+                                    .push(format!("{}: {TRACKED_PRECISION}", carrier.label()));
+                                next.push(i);
+                            }
                             (Ok(value), None) => {
                                 out[i] = Some((value.clone(), None, carrier, uncertainty));
                                 uncertain[i] = reason;
@@ -5211,6 +5241,9 @@ pub mod v2 {
             /// The tracked uncertainty per Laurent coefficient each lane
             /// rescued in arbitrary precision states (`RescueOutput`).
             tracked: Option<f64>,
+            /// With it the backend has a step at 40 digits before the one at
+            /// 77, whose lanes state this tracked uncertainty.
+            tracked_first: Option<f64>,
             /// The shifts of every rescue group received (review m8).
             shifts: Vec<Vec<Rational>>,
             /// Whether the binary64 refusals state a measure (review m-c).
@@ -5271,7 +5304,11 @@ pub mod v2 {
             }
 
             fn rescue_carriers(&self, _zero: &f64) -> Vec<RescueCarrier> {
-                vec![RescueCarrier::DoubleDouble, RescueCarrier::Arbitrary(77)]
+                let mut carriers = vec![RescueCarrier::DoubleDouble, RescueCarrier::Arbitrary(77)];
+                if self.tracked_first.is_some() {
+                    carriers.insert(1, RescueCarrier::Arbitrary(40));
+                }
+                carriers
             }
 
             fn take_lane_measures(&mut self) -> Vec<MeasuredLane> {
@@ -5312,7 +5349,11 @@ pub mod v2 {
                             .collect()
                     })
                     .collect();
-                let tracked = match (carrier, self.tracked) {
+                let stated = match carrier {
+                    RescueCarrier::Arbitrary(40) => self.tracked_first,
+                    _ => self.tracked,
+                };
+                let tracked = match (carrier, stated) {
                     (RescueCarrier::Arbitrary(_), Some(u)) => Some(
                         groups
                             .iter()
@@ -6086,6 +6127,58 @@ pub mod v2 {
                 } else {
                     assert_eq!(results[0].rescued.len(), 2);
                 }
+            }
+        }
+
+        /// A lane whose tracked uncertainty at an arbitrary-precision step
+        /// below the last one could fail its point's tracked-precision test
+        /// goes on to the next step, which serves it; one within the bound is
+        /// served at the lower step.
+        #[test]
+        fn a_lane_short_of_tracked_precision_goes_on_to_the_next_step() {
+            let text = std::str::from_utf8(PLAN).unwrap().replace("FAMILY", FAMILY);
+            let plan = LoopProgramV4::load(text.as_bytes()).unwrap();
+            let executor = V2Executor::new(Arc::new(plan), DEFAULT_LANES, Some(1)).unwrap();
+            let momentum = |e: i64| -> Vec<Rational> {
+                [e, 0, 0, e, e, 0, 0, -e].map(Rational::from).to_vec()
+            };
+            let batch = V2Batch {
+                momenta: vec![momentum(1), momentum(2)],
+                scales: vec![Rational::from(1); 2],
+                masses: vec![Rational::from(0)],
+                masses_imaginary: Vec::new(),
+                leg_masses: Vec::new(),
+                constants: vec![Complex::new(2.0, 0.0)],
+                block_rows: vec![Vec::new(); 2],
+                born: vec![vec![Complex::new(1.0, 1.0)], vec![Complex::new(3.0, 0.0)]],
+            };
+            let options = V2Options {
+                chunk_families: 1,
+                ..V2Options::default()
+            };
+            // Two rescued lanes of size 4 with three Laurent coefficients: a
+            // lane keeps its precision up to 4 / 3 (in units of 2^-53).
+            for (u, digits, calls) in [(1.0, 40, 2), (8.0, 77, 3)] {
+                let mut backend = Rescuing {
+                    refuse_dd: true,
+                    tracked_first: Some(u),
+                    ..Rescuing::default()
+                };
+                let (results, report) = executor
+                    .evaluate(&batch, &0.0, &mut backend, options)
+                    .unwrap();
+                assert!(results[0].failures.is_empty(), "{:?}", results[0].failures);
+                assert!(
+                    results[0]
+                        .rescued
+                        .iter()
+                        .all(|(_, c)| *c == RescueCarrier::Arbitrary(digits)),
+                    "{u}: {:?}",
+                    results[0].rescued
+                );
+                assert_eq!(backend.rescues.len(), calls, "{u}");
+                assert_eq!(report.counts[LANES_RESCUED_ARB], 2);
+                assert!(!report.counts.contains_key(LANES_TRACKED_REFUSED));
             }
         }
 

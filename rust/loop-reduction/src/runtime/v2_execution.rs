@@ -506,18 +506,19 @@ impl<T: TypedBatch> V2Backend<T> for V2Backends {
 pub struct RescueBackends(Vec<(RescueCarrier, V2Backends)>);
 
 /// The lane rescue's carriers above a carrier of `bits` bits, lowest
-/// first: double-double, then arbitrary precision at the default
+/// first: double-double, then arbitrary precision at
+/// [`crate::reduction_policy::LANE_RESCUE_DIGITS`] and at the default
 /// arbitrary-precision digits
-/// ([`crate::reduction_policy::DEFAULT_ARBITRARY_DIGITS`], at their working
-/// digits).
+/// ([`crate::reduction_policy::DEFAULT_ARBITRARY_DIGITS`]), both at their
+/// working digits.
 pub fn rescue_carriers(bits: u32) -> Vec<RescueCarrier> {
-    let digits = crate::v2_runtime::V2Precision::Arbitrary(
-        crate::reduction_policy::DEFAULT_ARBITRARY_DIGITS,
-    )
-    .working_digits();
+    let arbitrary = |digits| {
+        RescueCarrier::Arbitrary(crate::v2_runtime::V2Precision::Arbitrary(digits).working_digits())
+    };
     [
         RescueCarrier::DoubleDouble,
-        RescueCarrier::Arbitrary(digits),
+        arbitrary(crate::reduction_policy::LANE_RESCUE_DIGITS),
+        arbitrary(crate::reduction_policy::DEFAULT_ARBITRARY_DIGITS),
     ]
     .into_iter()
     .filter(|carrier| carrier.bits() > bits)
@@ -1348,6 +1349,24 @@ mod rescue_settings_tests {
         let index = fresh.rescue_index(RescueCarrier::DoubleDouble).unwrap();
         let lane = Some(rescue_lane_target(1e-7));
         assert_eq!(kept(&mut fresh, index), (1e-7, Some((lane, false))));
+    }
+
+    /// The lane rescue's steps: double-double, 57 digits (256 bits at their
+    /// 77 working digits) and the default arbitrary digits, those above the
+    /// evaluation's carrier.
+    #[test]
+    fn the_rescue_carriers_climb_through_the_57_digit_step() {
+        use crate::reduction_policy::{DEFAULT_ARBITRARY_DIGITS, LANE_RESCUE_DIGITS};
+        use crate::v2_runtime::V2Precision;
+        let step =
+            |digits| RescueCarrier::Arbitrary(V2Precision::Arbitrary(digits).working_digits());
+        let (middle, last) = (step(LANE_RESCUE_DIGITS), step(DEFAULT_ARBITRARY_DIGITS));
+        assert_eq!(middle.bits(), 256);
+        let all = [RescueCarrier::DoubleDouble, middle, last];
+        assert_eq!(rescue_carriers(53), all);
+        assert_eq!(rescue_carriers(106), all[1..]);
+        assert_eq!(rescue_carriers(middle.bits()), all[2..]);
+        assert!(rescue_carriers(last.bits()).is_empty());
     }
 
     #[test]
