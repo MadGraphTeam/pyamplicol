@@ -3242,7 +3242,8 @@ impl V2Executor {
     /// lets the lane rescue rebuild a refused lane's kinematic inputs from
     /// the point improved in the rescue carrier (`RescueInputs::Improved`);
     /// without it they are the given point's exact inputs. `lane_rescue`
-    /// false turns the lane rescue off (`evaluation.lane_rescue`).
+    /// false turns the lane rescue off (`evaluation.lane_rescue`,
+    /// `V2Backends::set_lane_rescue`).
     /// `dress_halving` false dresses every row of an amplitude-mode call
     /// (the reference of `DressHalving`, on by default where certified).
     #[pyo3(signature = (inputs, *, poles=None, check=false, reverse=true, rotation=1, shift=false, rescale=false, chunk_families=None, schedule="B", part_chunks=None, master_poles="both", contraction="auto", part_points=None, fill_points=None, input_budget=None, amplitude_budget=None, rows=None, basis=None, components=None, families=None, dipoles=None, raw_lanes=false, term_scale=false, reduction="ninjars", unchecked=false, initial_states=None, lane_rescue=true, dress_halving=true, target=None, best_effort=false, kinematics_improvement=None))]
@@ -3439,6 +3440,7 @@ impl V2Executor {
         // re-evaluation): NinjaRS keeps its cancellation rescue and serves a
         // lane whose rescue misses the target from its best value.
         backend.set_best_effort_pass(best_effort);
+        backend.set_lane_rescue(lane_rescue);
         // The call's target drives NinjaRS's cancellation rescue (its
         // per-lane threshold); TIRust's acceptance is `prepare_reduction`'s.
         if reduction == Reduction::NinjaRs {
