@@ -326,7 +326,9 @@ rescue policy or the best-effort value then act as usual.
   640 MB of memory.
 - `lane_rescue=False` (`--no-lane-rescue`, `lane_rescue = false`) gives pure
   binary64 evaluations, for instance to time binary64 alone; a point with a
-  refused lane then fails.
+  refused lane then fails. At arbitrary precision a lane that vanishes
+  within the working precision is still returned, and its point is marked
+  `uncertified`.
 
 `diagnostics[i].lane_rescue` gives the lanes served per precision.
 

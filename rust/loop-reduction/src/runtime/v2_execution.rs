@@ -280,6 +280,16 @@ impl V2Backends {
         let _ = on;
     }
 
+    /// Whether the lane rescue takes the lanes the following reductions
+    /// refuse ([`V2Reducer::set_unrescued`]; NinjaRS only).
+    pub fn set_lane_rescue(&mut self, on: bool) {
+        match self {
+            Self::NinjaRs(backend) => backend.reducer.set_unrescued(!on),
+            #[cfg(feature = "tir")]
+            Self::TiRust(_) => {}
+        }
+    }
+
     /// The unchecked mode of the following reductions.
     pub fn unchecked(&self) -> bool {
         match self {

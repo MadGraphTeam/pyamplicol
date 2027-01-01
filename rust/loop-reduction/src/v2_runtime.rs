@@ -2540,6 +2540,7 @@ impl V2Runtime {
             let mut backend = precision.backend(self.reduction, &self.process.plan, self.target)?;
             backend.set_unchecked(self.unchecked);
             backend.set_best_effort_pass(self.best_effort_pass);
+            backend.set_lane_rescue(self.lane_rescue);
             // NinjaRS's cancellation rescue follows the target too (TIRust's
             // acceptance was built with it).
             backend.set_target(self.target);
@@ -2699,9 +2700,18 @@ impl V2Runtime {
     /// The lane rescue of the following evaluations (on by default,
     /// `reduction_policy::DEFAULT_LANE_RESCUE`; the Python API's
     /// `lane_rescue=`): a reduction lane a backend refuses is reduced again
-    /// in a higher carrier (`V2Options::rescue`); off, it fails its point.
+    /// in a higher carrier (`V2Options::rescue`); off, it fails its point,
+    /// save a vanishing lane at arbitrary precision, which NinjaRS then
+    /// returns itself, uncertified (`V2Reducer::set_unrescued`).
     pub fn set_lane_rescue(&mut self, on: bool) {
         self.lane_rescue = on;
+        for backend in self
+            .backends
+            .values_mut()
+            .chain(self.cross_backends.values_mut())
+        {
+            backend.set_lane_rescue(on);
+        }
     }
 
     /// The lane rescue of the following evaluations.
