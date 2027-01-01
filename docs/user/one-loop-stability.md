@@ -328,7 +328,9 @@ rescue policy or the best-effort value then act as usual.
   binary64 evaluations, for instance to time binary64 alone; a point with a
   refused lane then fails.
 
-`diagnostics[i].lane_rescue` gives the lanes served per precision.
+`diagnostics[i].lane_rescue` gives the lanes served per precision; in the
+native interfaces the key `"lane_rescue"` of the result's diagnostics JSON does,
+per point id.
 
 ## Kinematics improvement
 

@@ -43,7 +43,8 @@ use super::columns::{ColumnPoint, ColumnValues, INCLUSIVE};
 pub use super::induced::{Exact, Row, Vectors};
 use super::induced::{Induced, Squaring, VectorParts, carrier};
 use super::{
-    Lift, Native, PointFailure, V2Poles, V2Precision, V2Runtime, contraction, invalid, v2_batch,
+    Lift, Native, PointFailure, V2Poles, V2Precision, V2Runtime, contraction, invalid,
+    lane_rescues, v2_batch,
 };
 use crate::Complex;
 use crate::v2_decimal::{Arith, C, Decimal, DecimalArith, DecimalContext, cadd, cmul};
@@ -1369,11 +1370,7 @@ impl V2Runtime {
                 .process
                 .evaluate(lanes, &batch, zero, backend, options)?,
         };
-        // Which points the lane rescue served (`V2Runtime::rescued_last`).
-        self.rescued_last = results
-            .iter()
-            .map(|r| !r.rescued.is_empty() || !r.rescued_moments.is_empty())
-            .collect();
+        self.merge_rescues(results.iter().map(|r| lane_rescues([r])).collect());
         self.merge_uncertified(
             results
                 .iter()

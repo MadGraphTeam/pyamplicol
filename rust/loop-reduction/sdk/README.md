@@ -208,8 +208,12 @@ mode" of `docs/development/one-loop-internals.md`).
 `set_lane_rescue`; 1 by default, 0 off) is the lane rescue, as the Python
 API's `lane_rescue=`: a reduction lane a backend refuses is reduced again in
 double-double, then arbitrary precision, from its binary64 coefficients
-(checked and unchecked mode); 0 leaves it to fail its point; each result
-records `"lane_rescue"` in its `"reduction"` diagnostics.
+(checked and unchecked mode); 0 leaves it to fail its point. The runtime
+metadata carry the setting (`"reduction"`, `"lane_rescue"`); each result's
+`diagnostics_json` carries `"lane_rescue"`: per successful point id with a
+rescued lane one entry per precision, lowest first, `{"arithmetic",
+"precision_bits", "lanes", "moments"}`, the counts of the Python API's
+`VirtualLaneDiagnostic.lane_rescue` (points without one are absent).
 `rusticol_virtual_set_threads(handle, threads)` (C++ / Fortran / Rust
 `set_threads`; 0 by default: `RAYON_NUM_THREADS`, else every core) bounds
 the handle's later evaluations to that many native threads, clamped to the

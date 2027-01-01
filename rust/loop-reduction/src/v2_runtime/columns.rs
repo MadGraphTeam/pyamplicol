@@ -1277,6 +1277,13 @@ impl V2Runtime {
                     .collect()
             })
             .collect();
+        // What the lane rescue served, the companion's lanes included.
+        let rescues: Vec<LaneRescues> = (results.iter().enumerate())
+            .map(|(index, result)| {
+                let twin = twin_results.iter().map(|twin| &twin[index]);
+                lane_rescues(std::iter::once(result).chain(twin))
+            })
+            .collect();
         let width = if poles { 3 } else { 1 };
         let lane_width = mode.lanes().width();
         let factor = loop_factor(arith, self.record.average);
@@ -1514,6 +1521,7 @@ impl V2Runtime {
             out.push(Ok(point));
         }
         self.merge_uncertified(uncertified.into_iter().map(Vec::into_iter));
+        self.merge_rescues(rescues);
         Ok(out)
     }
 }

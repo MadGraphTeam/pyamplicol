@@ -176,7 +176,7 @@ impl V2Runtime {
             rotated.push(runs);
         }
         let cross = if checks.cross_backend() {
-            Some(self.cross_runs(momenta, scales, mode)?)
+            Some(self.uncounted(|runtime| runtime.cross_runs(momenta, scales, mode))?)
         } else {
             None
         };
@@ -329,7 +329,9 @@ impl V2Runtime {
             rotated.push(runs);
         }
         let cross = if checks.cross_backend() {
-            Some(self.induced_cross_runs(induced, momenta, scales, mode)?)
+            let runs = self
+                .uncounted(|runtime| runtime.induced_cross_runs(induced, momenta, scales, mode))?;
+            Some(runs)
         } else {
             None
         };
@@ -445,7 +447,7 @@ impl V2Runtime {
         }
         let points: Vec<Vec<Rational>> = indices.iter().map(|&i| momenta[i].clone()).collect();
         let at: Vec<Rational> = indices.iter().map(|&i| scales[i].clone()).collect();
-        let found = again(self, &points, &at, &extended)?;
+        let found = self.uncounted(|runtime| again(runtime, &points, &at, &extended))?;
         if found.len() != indices.len() {
             return Err(invalid(
                 "the rescued points' checked evaluation lost points",

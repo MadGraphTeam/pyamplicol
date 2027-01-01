@@ -211,9 +211,10 @@ int rusticol_virtual_set_reduction_unchecked(rusticol_virtual_handle *handle,
  * coefficients and the point improved in that carrier, in the checked and the
  * unchecked mode; the rescued integrals enter the point's binary64 sum and
  * the point is a success. 0 leaves such a lane to fail its point (pure
- * binary64, as before the lane rescue). Each result records it in its
- * "reduction" diagnostics ("lane_rescue"). Any other value is
- * RUSTICOL_VIRTUAL_INVALID_ARGUMENT and nothing changes. */
+ * binary64, as before the lane rescue). The runtime metadata carry the setting
+ * ("reduction"."lane_rescue"), each result's diagnostics the lanes served
+ * ("lane_rescue"). Any other value is RUSTICOL_VIRTUAL_INVALID_ARGUMENT and
+ * nothing changes. */
 int rusticol_virtual_set_lane_rescue(rusticol_virtual_handle *handle, int on);
 /* Failure policy of later evaluations (the Python API's on_failure=;
  * additive, ABI version 2 kept). "best-effort" (the default,
@@ -432,7 +433,14 @@ int rusticol_virtual_result_copy_statuses(const rusticol_virtual_result *, uint3
  * its own terms; one outside NinjaRS's rescue domain without refined
  * kinematics) to its reasons, the Python API's
  * VirtualLaneDiagnostic.uncertified: such a point keeps its value and
- * status, its accuracy is not established. Points without one are absent. */
+ * status, its accuracy is not established. Points without one are absent.
+ * "lane_rescue" maps the id of every successful point with a reduction lane
+ * the lane rescue served to one entry per precision, lowest first:
+ * {"arithmetic": "double-double" or "arbitrary", "precision_bits", "lanes",
+ * "moments"}, the lanes (and, of a loop-induced checked call, the term scale's
+ * moments) counted over the point's evaluations, the reference and its rotated
+ * ones, as the Python API's VirtualLaneDiagnostic.lane_rescue. Points without
+ * one are absent. */
 int rusticol_virtual_result_diagnostics_json(const rusticol_virtual_result *, char *, size_t, size_t *);
 /* Per requested point the relative uncertainty of a RUSTICOL_VIRTUAL_BEST_EFFORT
  * point's value; NaN for every other point and for a best-effort point

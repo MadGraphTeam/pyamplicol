@@ -23,8 +23,8 @@ use rusticol_loop_reduction::v2_runtime::induced_outputs::{
 };
 use rusticol_loop_reduction::v2_runtime::kinematics_improvement;
 use rusticol_loop_reduction::v2_runtime::{
-    C, ColumnPoint, Decimal, PointFailure, Rational, V2Point, V2Poles, V2Precision, V2Runtime,
-    decimal_parameter, is_v2_artifact, named_parameters,
+    C, ColumnPoint, Decimal, LaneRescues, PointFailure, Rational, V2Point, V2Poles, V2Precision,
+    V2Runtime, decimal_parameter, is_v2_artifact, named_parameters,
 };
 use rusticol_loop_reduction::v2_runtime::{Monitored, ResolvedPoints, cross_reduction};
 use rusticol_loop_reduction::v2_stability::CROSS;
@@ -899,7 +899,7 @@ impl Runtime {
     /// backend refuses is reduced again in double-double, then arbitrary
     /// precision, from its binary64 coefficients and the point improved in
     /// that carrier; off, such a lane fails its point (pure binary64). Each
-    /// result records it (its "reduction" diagnostics).
+    /// result's diagnostics count the lanes served ("lane_rescue").
     pub fn set_lane_rescue(&mut self, on: bool) {
         self.lane_rescue = on;
     }
@@ -2209,6 +2209,44 @@ pub(crate) struct Fallbacks {
     /// evaluation whose outcome the point keeps: the fallback's for a point
     /// it served); points without one are absent.
     uncertified: BTreeMap<usize, Vec<&'static str>>,
+    /// Per index in the batch, what the lane rescue served of the point
+    /// (`V2Runtime::take_lane_rescues`, of the same evaluation); points
+    /// without a rescued lane or moment are absent.
+    rescues: BTreeMap<usize, LaneRescues>,
+}
+
+/// Keep the records of `found` (one per point of an evaluation) at the batch
+/// indices `indices` (None: the point's own); an empty one is absent.
+fn keep<R>(
+    kept: &mut BTreeMap<usize, R>,
+    found: Vec<R>,
+    indices: Option<&[usize]>,
+    is_empty: impl Fn(&R) -> bool,
+) {
+    for (local, record) in found.into_iter().enumerate() {
+        let index = indices.map_or(local, |indices| indices[local]);
+        if is_empty(&record) {
+            kept.remove(&index);
+        } else {
+            kept.insert(index, record);
+        }
+    }
+}
+
+/// The record of a point's lane rescue (diagnostics "lane_rescue"): one entry
+/// per precision that served a lane or a moment, lowest first.
+fn lane_rescue_entries(rescues: &LaneRescues) -> serde_json::Value {
+    rescues
+        .iter()
+        .map(|(carrier, counts)| {
+            serde_json::json!({
+                "arithmetic": carrier.name(),
+                "precision_bits": carrier.bits(),
+                "lanes": counts.lanes,
+                "moments": counts.moments,
+            })
+        })
+        .collect()
 }
 
 impl Fallbacks {
@@ -2249,17 +2287,36 @@ impl Fallbacks {
                 .collect(),
         )
     }
-    /// Keep the uncertified reasons of `found` (one entry per point of an
-    /// evaluation) at the batch indices `indices` (None: the point's own).
-    fn keep_uncertified(&mut self, found: Vec<Vec<&'static str>>, indices: Option<&[usize]>) {
-        for (local, reasons) in found.into_iter().enumerate() {
-            let index = indices.map_or(local, |indices| indices[local]);
-            if reasons.is_empty() {
-                self.uncertified.remove(&index);
-            } else {
-                self.uncertified.insert(index, reasons);
-            }
-        }
+    /// The record of the rescued points (diagnostics "lane_rescue"): per
+    /// successful point id the lanes and moments the lane rescue served, per
+    /// precision ([`lane_rescue_entries`]).
+    fn lane_rescue_record(&self, ids: &[u64], successful: &[u64]) -> serde_json::Value {
+        serde_json::Value::Object(
+            self.rescues
+                .iter()
+                .filter(|(index, _)| successful.contains(&ids[**index]))
+                .map(|(&index, rescues)| (ids[index].to_string(), lane_rescue_entries(rescues)))
+                .collect(),
+        )
+    }
+    /// Keep the runtime's records of the evaluation that just ran, of the
+    /// batch indices `indices` (None: every point).
+    fn keep_records(&mut self, native: &mut V2Runtime, indices: Option<&[usize]>) {
+        let uncertified = native.take_uncertified();
+        keep(&mut self.uncertified, uncertified, indices, Vec::is_empty);
+        let rescues = native.take_lane_rescues();
+        keep(&mut self.rescues, rescues, indices, BTreeMap::is_empty);
+    }
+    /// Take the records of `part`, a group of the batch's points at the batch
+    /// indices `members`.
+    fn absorb(&mut self, part: Self, members: &[usize]) {
+        let at = |local: usize| members[local];
+        self.points
+            .extend(part.points.into_iter().map(|(k, v)| (at(k), v)));
+        self.uncertified
+            .extend(part.uncertified.into_iter().map(|(k, v)| (at(k), v)));
+        self.rescues
+            .extend(part.rescues.into_iter().map(|(k, v)| (at(k), v)));
     }
     /// The indices of the points the fallback served.
     fn served(&self) -> impl Iterator<Item = (usize, &str)> {
@@ -2318,14 +2375,13 @@ pub(crate) fn with_fallback<P: PointOutcome>(
     arithmetic: Arithmetic,
     mut evaluate: impl FnMut(&mut V2Runtime, Option<&[usize]>) -> RusticolResult<Vec<P>>,
 ) -> RusticolResult<(Vec<P>, Fallbacks)> {
-    let _ = native.take_uncertified();
+    let _ = (native.take_uncertified(), native.take_lane_rescues());
     let first = evaluate(native, None);
     let mut record = Fallbacks {
         fallback: choice.fallback.clone(),
-        points: BTreeMap::new(),
-        uncertified: BTreeMap::new(),
+        ..Fallbacks::default()
     };
-    record.keep_uncertified(native.take_uncertified(), None);
+    record.keep_records(native, None);
     let mut points = match first {
         Ok(points) => points,
         Err(error)
@@ -2352,14 +2408,14 @@ pub(crate) fn with_fallback<P: PointOutcome>(
     // with the fallback's own evaluation of the served points (its outcome
     // carries the estimate of the outputs the call returns).
     let checking = reduction_policy::fallback_guarded(arithmetic.name());
-    let (again, again_uncertified) = native.on_other(|native| {
+    let again = native.on_other(|native| {
         let again = evaluate(native, Some(&failed))?;
-        Ok((again, native.take_uncertified()))
+        record.keep_records(native, Some(&failed));
+        Ok(again)
     })?;
     if again.len() != failed.len() {
         return Err(invalid("the fallback evaluation lost points"));
     }
-    record.keep_uncertified(again_uncertified, Some(&failed));
     let guarded: Vec<Option<f64>> = again
         .iter()
         .map(|point| match point.reasons() {
@@ -2921,8 +2977,7 @@ impl Evaluation {
                 // index (m-lit F3 (c)).
                 let mut fallbacks = Fallbacks {
                     fallback: request.reduction.fallback.clone(),
-                    points: BTreeMap::new(),
-                    uncertified: BTreeMap::new(),
+                    ..Fallbacks::default()
                 };
                 for (rows, members) in &groups {
                     let call = InducedCall::Selection {
@@ -2948,12 +3003,7 @@ impl Evaluation {
                             )
                         },
                     )?;
-                    for (local, record) in part.points {
-                        fallbacks.points.insert(members[local], record);
-                    }
-                    for (local, reasons) in part.uncertified {
-                        fallbacks.uncertified.insert(members[local], reasons);
-                    }
+                    fallbacks.absorb(part, members);
                     for (&point, value) in members.iter().zip(found) {
                         points[point] = Some(summed(value.into_point()));
                     }
@@ -3055,8 +3105,7 @@ impl Evaluation {
                 let mut points: Vec<Option<_>> = (0..by_point.len()).map(|_| None).collect();
                 let mut fallbacks = Fallbacks {
                     fallback: request.reduction.fallback.clone(),
-                    points: BTreeMap::new(),
-                    uncertified: BTreeMap::new(),
+                    ..Fallbacks::default()
                 };
                 for (rows, members) in &groups {
                     // The stored rows of the selected process's rows.
@@ -3079,12 +3128,7 @@ impl Evaluation {
                             )
                         },
                     )?;
-                    for (local, record) in part.points {
-                        fallbacks.points.insert(members[local], record);
-                    }
-                    for (local, reasons) in part.uncertified {
-                        fallbacks.uncertified.insert(members[local], reasons);
-                    }
+                    fallbacks.absorb(part, members);
                     for (&point, value) in members.iter().zip(found) {
                         points[point] = Some(one(value));
                     }
@@ -3441,6 +3485,13 @@ pub(crate) fn diagnostics(
         // Python API's `VirtualLaneDiagnostic.uncertified`). Points without
         // one are absent. Additive: no other field changes.
         "uncertified": fallbacks.uncertified_record(requested, successful),
+        // Per successful point id with a reduction lane (or a term-scale
+        // moment of a loop-induced checked call) the lane rescue served: per
+        // precision, lowest first, how many, counted over the point's
+        // evaluations (the reference and its rotated evaluations), as the
+        // Python API's `VirtualLaneDiagnostic.lane_rescue`. Points without
+        // one are absent. Additive: no other field changes.
+        "lane_rescue": fallbacks.lane_rescue_record(requested, successful),
         "requested_point_ids":requested,
         "successful_point_ids":successful,
         "failures": failures
@@ -3611,5 +3662,77 @@ mod tests {
         assert!(pack(&batch, 2, 2, 3, 1, 3).is_err());
         let empty = Batch::typed(Vec::<Complex<f64>>::new(), vec![], 6, 53).unwrap();
         assert!(pack(&empty, 0, 2, 3, 2, 3).unwrap().is_empty());
+    }
+
+    /// A point the per-point fallback evaluates again has the lane-rescue
+    /// record of that evaluation, at its own index; the others keep theirs.
+    #[cfg(feature = "tir")]
+    #[test]
+    fn a_fallback_point_has_the_lane_rescue_record_of_the_fallback() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../src/pyamplicol/assets/selftest_virtual/li");
+        let mut runtime = Runtime::open(root.join("artifact"), None, None, "auto").unwrap();
+        let rows: Vec<usize> = (0..runtime.shape.helicities).collect();
+        let Engine::V4(native) = &mut runtime.engine;
+        // Below what binary64 certifies: NinjaRS rescues lanes at every point.
+        native.set_target(1e-20).unwrap();
+        let expected: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(root.join("expected.json")).unwrap())
+                .unwrap();
+        let exact = |value: &serde_json::Value| -> Rational {
+            rusticol_core::loop_v2::dress::parse_rational(value.as_str().unwrap()).unwrap()
+        };
+        let list = |value: &serde_json::Value| value.as_array().unwrap().clone();
+        let momenta: Vec<Vec<Rational>> = list(&expected["points"])
+            .iter()
+            .map(|point| {
+                list(point)
+                    .iter()
+                    .flat_map(list)
+                    .map(|x| exact(&x))
+                    .collect()
+            })
+            .collect();
+        let scales: Vec<Rational> = list(&expected["mu_r2"]).iter().map(exact).collect();
+        let call = InducedCall::Selection { rows };
+        let evaluate = |native: &mut V2Runtime, indices: Option<&[usize]>| {
+            let (momenta, scales) = (pick(&momenta, indices), pick(&scales, indices));
+            native.evaluate_induced_call(&call, &momenta, &scales, V2Poles::All)
+        };
+        let choice = |effective: &str, fallback: Option<&str>| Choice {
+            requested: "auto".to_owned(),
+            effective: effective.to_owned(),
+            reason: String::new(),
+            fallback: fallback.map(str::to_owned),
+            unchecked: false,
+        };
+
+        native.set_reduction(Reduction::NinjaRs).unwrap();
+        let ninjars = choice("ninjars", None);
+        let (_, all) = with_fallback(native, &ninjars, 3, Arithmetic::Double, &evaluate).unwrap();
+        assert_eq!(all.rescues.len(), 3);
+
+        native.set_reduction(Reduction::TiRust).unwrap();
+        let tirust = choice("tirust", None);
+        let (_, first) = with_fallback(native, &tirust, 3, Arithmetic::Double, &evaluate).unwrap();
+        assert_ne!(first.rescues.get(&1), all.rescues.get(&1));
+
+        // TIRust fails point 1, which NinjaRS then serves.
+        let auto = choice("tirust", Some("ninjars"));
+        let (points, record) =
+            with_fallback(native, &auto, 3, Arithmetic::Double, |native, indices| {
+                let mut points = evaluate(native, indices)?;
+                if indices.is_none() {
+                    points[1] = Err(vec!["refused".to_owned()].into());
+                }
+                Ok(points)
+            })
+            .unwrap();
+        assert!(points.iter().all(Result::is_ok));
+        assert_eq!(record.served().map(|(i, _)| i).collect::<Vec<_>>(), [1]);
+        assert_eq!(record.rescues.get(&1), all.rescues.get(&1));
+        for index in [0, 2] {
+            assert_eq!(record.rescues.get(&index), first.rescues.get(&index));
+        }
     }
 }
