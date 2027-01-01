@@ -137,8 +137,13 @@ fn the_diagnostics_count_the_rescued_lanes_per_point_and_precision() {
         case.runtime.set_lane_rescue(true);
         // Two evaluations of each point count (the reference and the rotated
         // one); the second run with the reduction-direction check, which this
-        // set lacks, does not.
-        for cross in [false, true] {
+        // set lacks, does not. The cross-backend run needs TIRust.
+        let crosses: &[bool] = if cfg!(feature = "tir") {
+            &[false, true]
+        } else {
+            &[false]
+        };
+        for &cross in crosses {
             let checks = StabilityChecks::with_default_rotations(1, false, false, cross).unwrap();
             case.runtime.set_stability_checks(checks);
             let (found, record) = case.evaluate(false);
@@ -159,6 +164,7 @@ fn the_diagnostics_count_the_rescued_lanes_per_point_and_precision() {
 /// The cross-backend run is NinjaRS's where TIRust serves the call. NinjaRS
 /// needs the lane rescue at this target, but its lanes are not those of the
 /// values returned: the record is that of a call without the cross-backend run.
+#[cfg(feature = "tir")]
 #[test]
 fn the_rescued_lanes_of_the_cross_backend_run_do_not_count() {
     for kind in ["ew", "li"] {

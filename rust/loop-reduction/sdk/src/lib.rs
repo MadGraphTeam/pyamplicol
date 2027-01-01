@@ -3666,6 +3666,7 @@ mod tests {
 
     /// A point the per-point fallback evaluates again has the lane-rescue
     /// record of that evaluation, at its own index; the others keep theirs.
+    #[cfg(feature = "tir")]
     #[test]
     fn a_fallback_point_has_the_lane_rescue_record_of_the_fallback() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
