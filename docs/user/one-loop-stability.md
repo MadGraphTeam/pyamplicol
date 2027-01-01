@@ -26,7 +26,7 @@ safeguards in this order; each acts only on what the previous one left.
 | Safeguard | What it does | Default | Cost |
 |---|---|---|---|
 | Reduction checks | the backend refuses the parts of a point it cannot reduce reliably | on | part of every evaluation |
-| [Lane rescue](#lane-rescue) | reduces a refused part again in double-double, then at 500 digits | on | only where a part is refused |
+| [Lane rescue](#lane-rescue) | reduces a refused part again in double-double, then at 57 and at 500 digits | on | only where a part is refused |
 | [Stability checks](#ask-for-an-accuracy-estimate) | evaluate the point again in other frames: an accuracy estimate | off | about 2.4 times a plain evaluation |
 | [Rescue policy](#rescue-policy) | evaluates a point that misses its target again in higher precision | off (Python only) | the checks, plus higher levels where needed |
 
@@ -314,10 +314,10 @@ with a policy.
 A backend reduces a point in parts called lanes, one per loop family and
 Laurent coefficient ([Glossary](../reference/glossary.md#l-to-o)). When it
 refuses a lane in binary64, the lane rescue reduces that lane alone again in
-double-double, then at 500 digits; every other lane, and every point without
-a refused lane, keeps its value bit for bit. It is on by default. A lane
-refused at every precision fails its point, and the per-point fallback, the
-rescue policy or the best-effort value then act as usual.
+double-double, then at 57 digits, then at 500 digits; every other lane, and
+every point without a refused lane, keeps its value bit for bit. It is on by
+default. A lane refused at every precision fails its point, and the per-point
+fallback, the rescue policy or the best-effort value then act as usual.
 
 - A rescued lane is about as accurate as an accepted binary64 lane, not
   double-double accurate; the point's estimate covers the rescue.

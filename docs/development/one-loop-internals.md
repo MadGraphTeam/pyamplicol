@@ -48,8 +48,9 @@ what the previous one left.
    also runs its cancellation rescue on the lanes it serves
    ([below](#ninjarss-cancellation-rescue)).
 2. **Lane rescue.** A refused lane is reduced again in double-double, then at
-   500 digits, with its kinematics rebuilt in that carrier; every other lane
-   stays as it was. On by default, in the checked and the unchecked mode
+   57 digits, then at 500 digits, with its kinematics rebuilt in that carrier;
+   every other lane stays as it was. On by default, in the checked and the
+   unchecked mode
    ([Lane rescue](#lane-rescue-carriers-engines-and-memory)). Only a lane
    refused at every carrier fails its point; under `"auto"` on TIRust the
    per-point NinjaRS fallback then evaluates that point again.
@@ -623,15 +624,24 @@ the roundings no stability check samples.
 A backend may refuse a lane in binary64 (NinjaRS `Unstable` at a nearly
 singular cut, TIRust's acceptance check). Such a lane is rescued, in the
 checked and the unchecked reduction (in the unchecked one the lanes still
-refused have no value at all: NinjaRS's conditioning screen, a
-Euclidean-plane cut, a non-finite result). Only its reduction is redone in a
-higher carrier, double-double first, then arbitrary precision (500 digits),
-on the same backend. The rescue reductions are always checked: a refusal
-moves the lane to the next carrier, so no value a higher-precision engine
-rejects is served. TIRust's rescue engines run its method choice in these
-carriers too, so a row its gates refuse is not sent straight to the costly
-500-digit step.
+refused have no value at all: NinjaRS's conditioning screen, a Euclidean-plane
+cut, a non-finite result). Only its reduction is redone in a higher carrier,
+double-double first, then arbitrary precision (57 digits, then 500 digits), on
+the same backend. The rescue reductions are always checked: a refusal moves
+the lane to the next carrier, so no value a higher-precision engine rejects is
+served. TIRust's rescue engines run its method choice in these carriers too,
+so a row its gates refuse is not sent straight to the costly 500-digit step.
 
+- **Steps.** The 57-digit step runs at 77 working digits (256 bits), like the
+  57-digit level of the default rescue stack; the last one at 520. A lane that
+  double-double refuses rarely needs 500 digits, which cost several times
+  more: of 27,280 points of twelve processes ($$2 \to 2$$ to $$2 \to 4$$;
+  flat, unweighted, and with one soft or collinear parton) 26 had such lanes,
+  and at 25 of them the 57-digit step served all; at the other, a
+  `g g > z z g` point, 515 lanes needed 500 digits. In arbitrary precision a
+  rescued lane states its tracked uncertainty; one too large for the point's
+  tracked-precision test sends the lane from the 57-digit to the 500-digit
+  step, and fails the point only there.
 - **Inputs.** The coefficients are the binary64 ones, lifted exactly (the
   numerators are not recomputed). The kinematic inputs are rebuilt in the
   higher carrier from the point's improved kinematics (exact conservation
@@ -687,7 +697,8 @@ carriers too, so a row its gates refuse is not sent straight to the costly
 
 **Record.** `lane.lane_rescue` (a `VirtualLaneRescue`, `None` without one)
 gives per carrier the lanes it served (`lanes`, e.g.
-`(("double-double", 3),)`, counted over the point's evaluations), `moments`
+`(("double-double", 3),)`, counted over the point's evaluations; the lanes of
+the 57- and the 500-digit step together under `"arbitrary"`), `moments`
 the same for a loop-induced checked call's term-scale moments (counted
 apart), `count` and the highest `carrier`. The lane's `detail` adds "lane
 rescue: N lanes in" the carrier (with checks: "its estimate includes the
@@ -707,7 +718,10 @@ runtime's first refused lane pays that one-time build. Measured: NinjaRS's
 double-double engine 2.9 s on `g g > g g g g` and 4 s on `g g > g g g g g`,
 TIRust's 0.03 to 0.4 s; NinjaRS's 500-digit engine about 35 s on 6-gluon
 points. Memory: about 19 MB (NinjaRS double-double) and 640 MB (NinjaRS 500
-digits) on 6-gluon points, about 57 MB for TIRust's 500-digit engine. A
+digits) on 6-gluon points, about 57 MB for TIRust's 500-digit engine. The
+57-digit engine is kept beside these. Where it serves every lane double-double
+refuses, the 500-digit engine is not built: 1000 `u u~ > t t~ g` points with
+one soft or collinear parton peak at about 0.45 GB instead of 0.55 to 0.6 GB. A
 rescue of many refused lanes is done in parts of about 2 GiB of lane inputs,
 so its memory grows little with the number of refused points (64 copies of a
 `g g > z z g` point whose double-double lanes are refused peak at 2.3 GiB).
