@@ -698,8 +698,13 @@ usual. `evaluate_resolved` and `evaluate_correlated` (and their variants)
 take the same keyword and carry the same record. Under a rescue policy a
 level's `VirtualRescueAttempt` records no lane rescue. The lane rescue's time
 is part of the call (`profile`: the reduction stage), and its points are
-counted in `profile`'s cause tables under "lane rescue". The SDKs record only
-the setting (`"lane_rescue"` in `"reduction"`), not which lanes were rescued.
+counted in `profile`'s cause tables under "lane rescue". The SDKs record the
+same counts in the result's diagnostics: `"lane_rescue"` gives per successful
+point id with a rescued lane one entry per precision, lowest first, with its
+`"arithmetic"`, `"precision_bits"`, `"lanes"` and `"moments"`. Points without
+one, failed points and points returned at their best-effort value are absent;
+the setting itself is in the runtime metadata (`"lane_rescue"` in
+`"reduction"`).
 
 **Engines and memory.** The engines (one per rescue carrier and backend) are
 built once, at the first refused lane, and kept: the call that meets a

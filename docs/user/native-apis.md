@@ -460,7 +460,9 @@ kinematics-improvement keys only.
   (`RUSTICOL_VIRTUAL_FAILED` 3, `RUSTICOL_VIRTUAL_BEST_EFFORT` 5, ...), the
   relative uncertainty of a best-effort point
   (`rusticol_virtual_result_copy_uncertainties`) and the diagnostics JSON
-  (estimates, backend used, failures, warnings). A point whose scale the
+  (estimates, backend used, failures, warnings, and under `"lane_rescue"` the
+  lanes the [lane rescue](one-loop-stability.md#lane-rescue) served, per point
+  id and precision). A point whose scale the
   artifact refuses is failed, with its reasons there; the other points are
   served.
 - Above binary64 the SDK reads a binary64 input as its exact value, Python a

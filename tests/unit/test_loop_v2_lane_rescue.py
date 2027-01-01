@@ -135,6 +135,26 @@ def test_the_lane_rescue_stage_is_part_of_the_reduction_group():
 from tests.unit.test_loop_v2_best_effort import aag  # noqa: E402,F401  (fixture)
 
 
+def _native_rescues(found) -> dict:
+    """The native diagnostics' ``"lane_rescue"`` per point as Python's
+    records, which add up the precisions of one arithmetic."""
+
+    from collections import Counter
+
+    from pyamplicol.api.virtual_results import VirtualLaneRescue
+
+    records = {}
+    for point, entries in found["diagnostics"]["lane_rescue"].items():
+        counts = {"lanes": Counter(), "moments": Counter()}
+        for entry in entries:
+            for name, sums in counts.items():
+                sums[entry["arithmetic"]] += entry[name]
+        records[int(point)] = VirtualLaneRescue(
+            *(tuple(sorted((+sums).items())) for sums in counts.values())
+        )
+    return records
+
+
 @pytest.mark.loop_physics
 def test_the_c_abi_serves_refused_lanes_and_its_setter_turns_the_rescue_off(
     aag,  # noqa: F811
@@ -187,12 +207,17 @@ def test_the_c_abi_serves_refused_lanes_and_its_setter_turns_the_rescue_off(
         found = _evaluate(sdk, handle, points, scales)
         assert all(found["statuses"][p] == SUCCESS_STATUS for p in served), found
         assert _same(found["virtual"], _python_flat(rescued))
+        # The diagnostics record the same lanes per precision.
+        assert _native_rescues(found) == {
+            p: rescued.diagnostics[p].lane_rescue for p in served
+        }
         assert (
             sdk.rusticol_virtual_set_lane_rescue(handle, 2) == STATUS_INVALID_ARGUMENT
         )
         assert sdk.rusticol_virtual_set_lane_rescue(handle, 0) == 0, _error(sdk)
         off = _evaluate(sdk, handle, points, scales)
         assert all(off["statuses"][p] == FAILED_STATUS for p in served), off
+        assert _native_rescues(off) == {}
         assert sdk.rusticol_virtual_set_lane_rescue(handle, 1) == 0
         again = _evaluate(sdk, handle, points, scales)
         assert again["statuses"] == found["statuses"]

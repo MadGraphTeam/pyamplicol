@@ -112,8 +112,8 @@ use rusticol_core::loop_artifact::{
     read_loop_v2_observables,
 };
 use rusticol_core::loop_execution::v2::{
-    Contraction, LaneKey, LaneMeasure, MeasureKind, PointResult, Poles, RescueInputs, V2Executor,
-    V2Options,
+    Contraction, LaneKey, LaneMeasure, MeasureKind, PointResult, Poles, RescueCarrier,
+    RescueInputs, V2Executor, V2Options,
 };
 use rusticol_core::loop_v2::dress::{V2Batch, parse_rational};
 use rusticol_core::loop_v2::plan::{LiveRows, LoopProgramV4};
@@ -1427,6 +1427,71 @@ pub(crate) fn loop_factor<A: Arith>(arith: &A, average: i64) -> C<A::N> {
     arith.times_real(&C::new(arith.real_int(0), arith.real_int(1)), &f)
 }
 
+/// The lanes and the term scale's moments of one point that one carrier of
+/// the lane rescue served (`PointResult::rescued`, `rescued_moments`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RescuedCounts {
+    pub lanes: usize,
+    pub moments: usize,
+}
+
+/// The lane rescue of one point: its counts per serving carrier, lowest
+/// carrier first; empty where it served nothing.
+pub type LaneRescues = BTreeMap<RescueCarrier, RescuedCounts>;
+
+/// What the executor calls of a batch record per point beside its values,
+/// merged over every executor call of the same points (a stability check's
+/// rotated evaluations) and placed at the call's point index across the
+/// scale partition (`partitioned`).
+#[derive(Default)]
+struct PointRecords {
+    /// The reasons of the point's lanes served without accuracy evidence
+    /// (`PointResult::uncertified`, the companion's included;
+    /// [`V2Runtime::take_uncertified`]).
+    uncertified: Vec<BTreeSet<&'static str>>,
+    /// The point's rescued lanes and moments, the companion's included
+    /// ([`V2Runtime::take_lane_rescues`]).
+    rescues: Vec<LaneRescues>,
+}
+
+impl PointRecords {
+    /// Merge the records of an evaluation of the points at `indices`.
+    fn place(&mut self, indices: &[usize], part: Self) {
+        fn at<R: Default>(records: &mut Vec<R>, index: usize) -> &mut R {
+            if records.len() <= index {
+                records.resize_with(index + 1, R::default);
+            }
+            &mut records[index]
+        }
+        for (&index, reasons) in indices.iter().zip(part.uncertified) {
+            at(&mut self.uncertified, index).extend(reasons);
+        }
+        for (&index, rescues) in indices.iter().zip(part.rescues) {
+            let kept = at(&mut self.rescues, index);
+            for (carrier, counts) in rescues {
+                let sum = kept.entry(carrier).or_default();
+                sum.lanes += counts.lanes;
+                sum.moments += counts.moments;
+            }
+        }
+    }
+}
+
+/// What the lane rescue served of one point in `results` (its results of one
+/// executor call: the process's and the companion's).
+fn lane_rescues<'a, T: 'a>(results: impl IntoIterator<Item = &'a PointResult<T>>) -> LaneRescues {
+    let mut rescues = LaneRescues::new();
+    for result in results {
+        for (_, carrier) in &result.rescued {
+            rescues.entry(*carrier).or_default().lanes += 1;
+        }
+        for (_, _, carrier) in &result.rescued_moments {
+            rescues.entry(*carrier).or_default().moments += 1;
+        }
+    }
+    rescues
+}
+
 /// A plan v4 process with native point inputs, evaluated in binary64,
 /// double-double or arbitrary precision.
 pub struct V2Runtime {
@@ -1458,13 +1523,8 @@ pub struct V2Runtime {
     /// rescue served one of its lanes (`PointResult::rescued`; read by the
     /// stability monitor, `monitor::rescued_estimates`).
     pub(crate) rescued_last: Vec<bool>,
-    /// Per point of the evaluations since [`V2Runtime::take_uncertified`],
-    /// the reasons of its lanes served without accuracy evidence
-    /// (`PointResult::uncertified`, the companion's included), merged over
-    /// every executor call of the same points (a stability check's rotated
-    /// evaluations) and placed at the call's point index across the scale
-    /// partition (`partitioned`).
-    uncertified: Vec<BTreeSet<&'static str>>,
+    /// The per-point records of the evaluations since they were last taken.
+    records: PointRecords,
     backends: BTreeMap<V2Precision, V2Backends>,
     /// The other backend's, for the stability monitoring's cross-backend
     /// check (`monitor`), built on first use.
@@ -1734,7 +1794,7 @@ impl V2Runtime {
             lane_rescue: crate::reduction_policy::DEFAULT_LANE_RESCUE,
             dress_halving: true,
             rescued_last: Vec::new(),
-            uncertified: Vec::new(),
+            records: PointRecords::default(),
             backends,
             cross_backends: BTreeMap::new(),
             scaleless_inputs: native.scaleless.map(Arc::new),
@@ -2141,17 +2201,50 @@ impl V2Runtime {
     }
 
     /// Merge one executor call's per-point uncertified reasons
-    /// ([`V2Runtime::uncertified`]) at the call's point indices.
+    /// ([`V2Runtime::take_uncertified`]) at the call's point indices.
     pub(crate) fn merge_uncertified<'a>(
         &mut self,
         points: impl Iterator<Item = impl Iterator<Item = &'static str> + 'a>,
     ) {
-        for (index, reasons) in points.enumerate() {
-            if self.uncertified.len() <= index {
-                self.uncertified.resize_with(index + 1, BTreeSet::new);
-            }
-            self.uncertified[index].extend(reasons);
-        }
+        let uncertified: Vec<_> = points.map(Iterator::collect).collect();
+        let indices: Vec<usize> = (0..uncertified.len()).collect();
+        let part = PointRecords {
+            uncertified,
+            ..PointRecords::default()
+        };
+        self.records.place(&indices, part);
+    }
+
+    /// Merge one executor call's per-point lane rescues
+    /// ([`V2Runtime::take_lane_rescues`]) at the call's point indices, and
+    /// keep which points it served (`rescued_last`).
+    pub(crate) fn merge_rescues(&mut self, rescues: Vec<LaneRescues>) {
+        self.rescued_last = rescues.iter().map(|point| !point.is_empty()).collect();
+        let indices: Vec<usize> = (0..rescues.len()).collect();
+        let part = PointRecords {
+            rescues,
+            ..PointRecords::default()
+        };
+        self.records.place(&indices, part);
+    }
+
+    /// `run` without a trace in the lane rescue's counts: an evaluation of
+    /// points beside the one whose values the call returns (the
+    /// cross-backend check's, the estimate extension's).
+    pub(crate) fn uncounted<R>(&mut self, run: impl FnOnce(&mut Self) -> R) -> R {
+        let rescues = std::mem::take(&mut self.records.rescues);
+        let result = run(self);
+        self.records.rescues = rescues;
+        result
+    }
+
+    /// Per point of the evaluations since the last call (one entry per point
+    /// of the batch), the lanes and moments the lane rescue served, per
+    /// carrier, counted over the point's evaluations (the reference and its
+    /// rotated evaluations: the Python API's `VirtualLaneDiagnostic.
+    /// lane_rescue`). Taken: the next call starts empty.
+    pub fn take_lane_rescues(&mut self) -> Vec<LaneRescues> {
+        std::mem::take(&mut self.records.rescues)
     }
 
     /// Per point of the evaluations since the last call (one entry per point
@@ -2161,7 +2254,7 @@ impl V2Runtime {
     /// Python API's `VirtualLaneDiagnostic.uncertified`). Taken: the next
     /// call starts empty.
     pub fn take_uncertified(&mut self) -> Vec<Vec<&'static str>> {
-        std::mem::take(&mut self.uncertified)
+        std::mem::take(&mut self.records.uncertified)
             .into_iter()
             .map(|reasons| reasons.into_iter().collect())
             .collect()
@@ -2204,7 +2297,7 @@ impl V2Runtime {
             let kept: Vec<usize> = (0..momenta.len())
                 .filter(|&i| refused[i].is_none())
                 .collect();
-            let saved = std::mem::take(&mut self.uncertified);
+            let mut saved = std::mem::take(&mut self.records);
             let whole = if kept.is_empty() {
                 Ok(Vec::new())
             } else if kept.len() == momenta.len() {
@@ -2217,15 +2310,8 @@ impl V2Runtime {
             };
             match whole {
                 Ok(points) => {
-                    let part = std::mem::take(&mut self.uncertified);
-                    let mut uncertified = saved;
-                    for (&index, reasons) in kept.iter().zip(part) {
-                        if uncertified.len() <= index {
-                            uncertified.resize_with(index + 1, BTreeSet::new);
-                        }
-                        uncertified[index].extend(reasons);
-                    }
-                    self.uncertified = uncertified;
+                    saved.place(&kept, std::mem::take(&mut self.records));
+                    self.records = saved;
                     let mut points = points.into_iter();
                     return Ok(refused
                         .into_iter()
@@ -2236,10 +2322,10 @@ impl V2Runtime {
                         .collect());
                 }
                 Err(error) if rusticol_core::loop_v2::trees::is_counterterm_branch(&error) => {
-                    self.uncertified = saved;
+                    self.records = saved;
                 }
                 Err(error) => {
-                    self.uncertified = saved;
+                    self.records = saved;
                     return Err(error);
                 }
             }
@@ -2256,25 +2342,19 @@ impl V2Runtime {
             parts[part].1.push(index);
         }
         let mut out: Vec<Option<P>> = (0..momenta.len()).map(|_| None).collect();
-        // The parts' uncertified lanes at the call's point indices.
-        let mut uncertified = std::mem::take(&mut self.uncertified);
+        // The parts' records at the call's point indices.
+        let mut records = std::mem::take(&mut self.records);
         for (scale, indices) in parts {
             let part_momenta: Vec<Vec<Rational>> =
                 indices.iter().map(|&i| momenta[i].clone()).collect();
             let part_scales = vec![scale.clone(); indices.len()];
             let points = refusing(batch(self, &part_momenta, &part_scales), indices.len())?;
-            let part = std::mem::take(&mut self.uncertified);
-            for (&index, reasons) in indices.iter().zip(part) {
-                if uncertified.len() <= index {
-                    uncertified.resize_with(index + 1, BTreeSet::new);
-                }
-                uncertified[index].extend(reasons);
-            }
+            records.place(&indices, std::mem::take(&mut self.records));
             for (index, point) in indices.into_iter().zip(points) {
                 out[index] = Some(point);
             }
         }
-        self.uncertified = uncertified;
+        self.records = records;
         Ok(out
             .into_iter()
             .map(|point| point.expect("every point is in one part"))
@@ -2873,20 +2953,14 @@ impl V2Runtime {
         let zero_c = C::new(arith.zero(), arith.zero());
         // `numbers.real(0)`: the default of an absent component.
         let real_zero = arith.real_int(0);
-        // Which points the lane rescue served, the companion's lanes included
-        // (`V2Runtime::rescued_last`).
-        self.rescued_last = results
-            .iter()
-            .enumerate()
+        // What the lane rescue served, the companion's lanes included.
+        let rescues = (results.iter().enumerate())
             .map(|(index, result)| {
-                let served =
-                    |r: &PointResult<T>| !r.rescued.is_empty() || !r.rescued_moments.is_empty();
-                served(result)
-                    || twin_results
-                        .as_ref()
-                        .is_some_and(|twin| served(&twin[index]))
+                let twin = twin_results.iter().map(|twin| &twin[index]);
+                lane_rescues(std::iter::once(result).chain(twin))
             })
             .collect();
+        self.merge_rescues(rescues);
         self.merge_uncertified(results.iter().enumerate().map(|(index, result)| {
             result.uncertified.iter().map(|(_, reason)| *reason).chain(
                 twin_results
